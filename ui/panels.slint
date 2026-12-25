@@ -37,7 +37,7 @@ component FileActions inherits VerticalLayout {
         label: "Search this file"; icon: @image-url("icons/search.svg"); clicked => { Ui.act(Action.search-file); }
     }
     if Ui.selected.indexing == "ready" : Command {
-        label: "Chat with this file"; icon: @image-url("icons/messages-square.svg"); clicked => { Ui.act(Action.chat-file); }
+        label: "Use in chat"; icon: @image-url("icons/messages-square.svg"); clicked => { Ui.act(Action.chat-file); }
     }
     if Ui.selected.can-index : Command {
         label: Ui.selected.indexing == "ready" ? "Reindex file" : Ui.selected.indexing == "failed" ? "Retry indexing" : "Index for search and chat";
@@ -137,10 +137,13 @@ component Upload inherits VerticalLayout {
     Description { text: Ui.upload-name; color: Style.ink; font-size: 18px; font-weight: 600; wrap: char-wrap; }
     Description { text: Ui.upload-size + "  ·  " + (Ui.folder-name != "" ? Ui.folder-name : "My files"); }
     if Ui.upload-method != "" : HorizontalLayout {
-        height: 56px;
-        CheckBox {
-            accessible-label: "Index for search and chat";
-            checked-state-changed(state) => { root.index = state == CheckState.checked; }
+        VerticalLayout {
+            alignment: center;
+            CheckBox {
+                width: 48px; height: 48px;
+                accessible-label: "Index for search and chat";
+                checked-state-changed(state) => { root.index = state == CheckState.checked; }
+            }
         }
         Description { text: "Index for search and chat" + (Ui.upload-method == "ocr" ? " using image OCR" : ""); vertical-alignment: center; horizontal-stretch: 1; }
     }

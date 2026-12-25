@@ -11,6 +11,7 @@ use reqwest::{
     redirect, retry,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::{Account, Device};
 
@@ -179,6 +180,12 @@ impl Client {
         struct Credentials<'a> {
             username: &'a str,
             password: &'a str,
+        }
+        if register {
+            ensure!(
+                (12..=1024).contains(&password.graphemes(true).take(1025).count()),
+                "Password must be 12–1,024 characters."
+            );
         }
         let action = if register { "register" } else { "login" };
         let grant = self.grant(action, &Credentials { username, password })?;

@@ -19,7 +19,7 @@ component LoginForm inherits VerticalLayout {
         padding-top: root.narrow ? 12px : 0px;
         padding-bottom: 10px;
         Label { text: root.register ? "Create an account" : "Sign in"; font-size: root.narrow ? 30px : 36px; font-weight: 700; letter-spacing: -1px; }
-        Description { text: root.register ? "Choose a username and a password of at least 12 characters." : "Connect to your storage server to access your files."; }
+        Description { text: root.register ? "Choose a username and a password of 12–1,024 characters." : "Connect to your storage server to access your files."; }
     }
     HorizontalLayout {
         spacing: 8px; height: 58px;
@@ -50,6 +50,7 @@ component LoginForm inherits VerticalLayout {
         leading-icon: @image-url("icons/lock-keyhole.svg");
         trailing-icon: root.reveal ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
         trailing-icon-clicked => { root.reveal = !root.reveal; }
+        edited => { Ui.notice = ""; }
         accepted => { root.submit(); }
     }
     if Ui.notice != "" : Notice { }

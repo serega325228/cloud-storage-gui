@@ -4,7 +4,7 @@ use slint::{Model, ModelRc, VecModel};
 use crate::{
     Action, Display, Exchange, Page, Panel, Person, SessionRow, Ui,
     api::{Client, Node, Turn},
-    presentation::{citations, entry, model, size, timestamp},
+    presentation::{citations, entry, model, search_results, size, timestamp},
     transfer::{Source, Transfer},
 };
 
@@ -52,7 +52,7 @@ pub fn clear_answers(ui: &Ui<'_>) {
     ui.set_scope(Default::default());
     ui.set_last_query(Default::default());
     ui.set_question(Default::default());
-    ui.set_hits(ModelRc::default());
+    ui.set_search_results(ModelRc::default());
     ui.set_conversation(ModelRc::new(VecModel::default()));
 }
 
@@ -278,7 +278,7 @@ impl Drive {
             let hits = self.api.search(&query, self.scope.as_deref(), limit)?;
             display.update(move |ui| {
                 ui.set_last_query(query.into());
-                ui.set_hits(citations(hits));
+                ui.set_search_results(search_results(hits));
             });
         }
         Ok(())

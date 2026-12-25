@@ -2,6 +2,41 @@ import { ScrollView, FilledIconButton, IconButton, TextField, TextButton } from 
 import { Ui, Action, Page, Citation } from "state.slint";
 import { PageTitle, Label, Small, Description, HitArea, Glyph, Style, Rule } from "common.slint";
 
+component SearchResults inherits VerticalLayout {
+    spacing: 8px;
+    Label {
+        text: Ui.search-results.length == 0 ? "No matching passages" : "Results for “" + Ui.last-query + "”";
+        font-weight: 650; font-size: 18px;
+    }
+    if Ui.search-results.length == 0 : Description { text: "Check that your files are indexed or try a different phrase."; }
+    for file in Ui.search-results : VerticalLayout {
+        spacing: 12px;
+        HitArea {
+            height: 44px; label: file.name;
+            HorizontalLayout {
+                spacing: 8px;
+                Glyph { side: 20px; source: @image-url("icons/file-text.svg"); colorize: Style.primary; }
+                Label { text: file.name; color: Style.primary; font-weight: 650; horizontal-stretch: 1; }
+                Glyph { side: 18px; source: @image-url("icons/chevron-right.svg"); }
+            }
+            clicked => { Ui.perform(Action.details, file.id); }
+        }
+        for passage in file.passages : HorizontalLayout {
+            spacing: 8px;
+            Label {
+                text: "[" + passage.rank + "]"; color: Style.primary;
+                font-size: 14px; font-weight: 600; vertical-alignment: top; width: 26px;
+            }
+            VerticalLayout {
+                spacing: 4px; horizontal-stretch: 1;
+                Description { text: passage.excerpt; color: Style.ink; font-size: 14px; }
+                Small { text: "Score " + passage.score; }
+            }
+        }
+        Rule { }
+    }
+}
+
 component Sources inherits VerticalLayout {
     in property <[Citation]> items;
     for hit[i] in root.items : VerticalLayout {
@@ -111,12 +146,7 @@ export component Research inherits Rectangle {
                     spacing: 16px;
                     for turn in Ui.conversation : ChatTurn { question: turn.question; answer: turn.answer; sources: turn.sources; }
                 }
-                if !root.chat && Ui.last-query != "" : VerticalLayout {
-                    spacing: 8px;
-                    Label { text: Ui.hits.length == 0 ? "No matching passages" : "Results for “" + Ui.last-query + "”"; font-weight: 650; font-size: 18px; }
-                    if Ui.hits.length == 0 : Description { text: "Check that your files are indexed or try a different phrase."; }
-                    Sources { items: Ui.hits; }
-                }
+                if !root.chat && Ui.last-query != "" : SearchResults { }
             }
             if (root.chat ? root.count == 0 : Ui.last-query == "") : VerticalLayout {
                 width: results.visible-width; height: results.visible-height; alignment: center;

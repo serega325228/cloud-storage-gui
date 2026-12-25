@@ -15,6 +15,8 @@ export struct Entry {
 }
 export struct Person { id: string, name: string }
 export struct SessionRow { id: string, current: bool, created: string, expires: string }
+export struct Passage { rank: int, excerpt: string, score: string }
+export struct FileMatches { id: string, name: string, passages: [Passage] }
 export struct Citation { id: string, name: string, excerpt: string, score: string }
 export struct Exchange { question: string, answer: string, sources: [Citation] }
 
@@ -49,7 +51,7 @@ export global Ui {
     in property <string> progress-label;
     in property <float> progress;
     in property <string> scope;
-    in property <[Citation]> hits;
+    in property <[FileMatches]> search-results;
     in property <string> last-query;
     in-out property <string> question;
     in-out property <int> limit: 5;

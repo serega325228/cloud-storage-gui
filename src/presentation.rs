@@ -2,7 +2,7 @@ use chrono::{DateTime, Local};
 use slint::{ModelRc, SharedString, VecModel};
 
 use crate::{
-    Citation, Entry,
+    Citation, Entry, FileMatches, Passage,
     api::{Hit, Node},
 };
 
@@ -104,6 +104,29 @@ pub fn entry(node: Node, user: &str) -> Entry {
     }
 }
 
+pub fn search_results(hits: Vec<Hit>) -> ModelRc<FileMatches> {
+    // At most 20 hits. Keep files in first-match order and preserve the
+    // original relevance rank even when a file's passages are interleaved.
+    let mut files: Vec<(String, String, Vec<Passage>)> = Vec::new();
+    for (index, hit) in hits.into_iter().enumerate() {
+        let passage = Passage {
+            rank: index as i32 + 1,
+            excerpt: hit.text.into(),
+            score: format!("{:.3}", hit.score).into(),
+        };
+        if let Some((_, _, passages)) = files.iter_mut().find(|(id, _, _)| *id == hit.file_id) {
+            passages.push(passage);
+        } else {
+            files.push((hit.file_id, hit.name, vec![passage]));
+        }
+    }
+    model(files.into_iter().map(|(id, name, passages)| FileMatches {
+        id: id.into(),
+        name: name.into(),
+        passages: ModelRc::new(VecModel::from(passages)),
+    }))
+}
+
 pub fn citations(hits: Vec<Hit>) -> ModelRc<Citation> {
     model(hits.into_iter().map(|hit| Citation {
         id: hit.file_id.into(),
@@ -111,4 +134,37 @@ pub fn citations(hits: Vec<Hit>) -> ModelRc<Citation> {
         excerpt: hit.text.into(),
         score: format!("{:.3}", hit.score).into(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slint::Model;
+
+    #[test]
+    fn search_groups_interleaved_passages_by_id_not_filename() {
+        let hit = |id: &str, text: &str, score| Hit {
+            file_id: id.into(),
+            name: "notes.txt".into(),
+            text: text.into(),
+            score,
+        };
+        let files = search_results(vec![
+            hit("b", "first", 0.9),
+            hit("a", "second", 0.8),
+            hit("b", "third", 0.7),
+        ]);
+        assert_eq!(files.row_count(), 2);
+        let first = files.row_data(0).unwrap();
+        assert_eq!(first.id, "b");
+        assert_eq!(first.passages.row_count(), 2);
+        assert_eq!(first.passages.row_data(0).unwrap().excerpt, "first");
+        let later = first.passages.row_data(1).unwrap();
+        assert_eq!(later.rank, 3);
+        assert_eq!(later.excerpt, "third");
+        assert_eq!(later.score, "0.700");
+        let other = files.row_data(1).unwrap();
+        assert_eq!(other.id, "a");
+        assert_eq!(other.passages.row_data(0).unwrap().rank, 2);
+    }
 }

@@ -846,6 +846,7 @@ dependencies = [
  "slint",
  "slint-build",
  "tempfile",
+ "unicode-segmentation",
 ]
 
 [[package]]
