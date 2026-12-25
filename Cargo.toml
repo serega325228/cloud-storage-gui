@@ -1,0 +1,32 @@
+[package]
+name = "cloud-storage-gui"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+reqwest = { version = "0.12.28", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3.27"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+rfd = "0.15"
+slint = "1.19.1"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22.5"
+slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-18", "backend-android-activity-06"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-skia"] }
+
+[build-dependencies]
+cc = "1"
+slint-build = "1.19.1"

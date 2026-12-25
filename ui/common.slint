@@ -1,0 +1,152 @@
+import { MaterialPalette, StateLayerArea, IconButton } from "@material";
+import { Ui, Action, Page } from "state.slint";
+
+export global Style {
+    out property <color> ink: #142343;
+    out property <color> muted: #566783;
+    out property <color> primary: #2e5ddd;
+    out property <color> paper: #ffffff;
+    out property <color> tint: #eef4ff;
+    out property <color> rail: #f3f6fc;
+    out property <color> line: #e1e7f2;
+    out property <color> success: #087764;
+    out property <length> inset: Ui.compact ? 16px : 32px;
+}
+
+export component Label inherits Text {
+    font-size: 15px;
+    color: Style.ink;
+    vertical-alignment: center;
+    overflow: elide;
+    min-width: 0px;
+}
+
+export component Small inherits Label {
+    font-size: 13px;
+    color: Style.muted;
+}
+
+export component Description inherits Text {
+    font-size: 15px;
+    color: Style.muted;
+    wrap: word-wrap;
+    min-width: 0px;
+    vertical-stretch: 0;
+}
+
+export component Heading inherits Label {
+    font-size: Ui.compact ? 24px : 28px;
+    font-weight: 700;
+    letter-spacing: -0.5px;
+}
+
+export component Rule inherits Rectangle { height: 1px; background: Style.line; }
+
+export component Brand inherits HorizontalLayout {
+    spacing: 10px;
+    alignment: start;
+    height: 44px;
+    Image { source: @image-url("mark.svg"); width: 39px; image-fit: contain; }
+    Text { text: "Cloud Storage"; font-weight: 700; font-size: 21px; letter-spacing: -0.6px; color: Style.ink; vertical-alignment: center; }
+}
+
+export component Initial inherits Rectangle {
+    width: 36px;
+    min-height: 36px;
+    Rectangle {
+        width: 36px; height: 36px;
+        border-radius: 18px;
+        background: #dce7ff;
+        Label { text: Ui.initial; color: #234cc2; font-size: 17px; font-weight: 700; }
+    }
+}
+
+export component Glyph inherits Rectangle {
+    in property <length> side: 22px;
+    in property <image> source;
+    in property <brush> colorize: Style.muted;
+    width: side;
+    min-height: side;
+    Image {
+        source: root.source; colorize: root.colorize;
+        width: root.side; height: root.side;
+        image-fit: contain;
+    }
+}
+
+export component FileGlyph inherits Glyph {
+    in property <string> kind;
+    side: 28px;
+    source: kind == "folder" ? @image-url("folder.svg") :
+        kind == "image" ? @image-url("icons/file-image.svg") :
+        kind == "pdf" || kind == "text" ? @image-url("icons/file-text.svg") :
+        kind == "archive" ? @image-url("icons/file-archive.svg") :
+        kind == "code" ? @image-url("icons/file-code-2.svg") :
+        kind == "sheet" ? @image-url("icons/file-spreadsheet.svg") :
+        kind == "audio" ? @image-url("icons/file-music.svg") :
+        kind == "video" ? @image-url("icons/file-video.svg") : @image-url("icons/file.svg");
+    colorize: kind == "folder" ? #4b80ed : kind == "image" || kind == "video" ? #8948cd :
+        kind == "pdf" ? #da4b51 : kind == "sheet" || kind == "audio" ? Style.success :
+        kind == "archive" ? #b4620e : kind == "text" ? Style.primary : Style.muted;
+}
+
+export component HitArea inherits StateLayerArea {
+    in property <string> label;
+    color: Style.primary;
+    border-radius: 10px;
+    mouse-cursor: pointer;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: self.enabled;
+    accessible-action-default => { if self.enabled { self.clicked(); } }
+}
+
+export component Command inherits HitArea {
+    in property <image> icon;
+    in property <bool> danger;
+    in property <bool> active;
+    in property <bool> arrow;
+    height: 48px;
+    private property <color> fg: danger ? MaterialPalette.error : active ? Style.primary : Style.ink;
+    if active : Rectangle { background: #e0eaff; border-radius: 12px; }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 14px;
+        Glyph { source: root.icon; colorize: root.fg; }
+        Label { text: root.label; font-weight: root.active ? 700 : 550; color: root.fg; horizontal-stretch: 1; }
+        if root.arrow : Glyph { side: 18px; source: @image-url("icons/chevron-right.svg"); }
+    }
+}
+
+export component Notice inherits Rectangle {
+    background: Ui.error ? #ffefee : #e4f6f0;
+    border-radius: 12px;
+    vertical-stretch: 0;
+    height: max(48px, row.preferred-height);
+    row := HorizontalLayout {
+        padding-left: 14px; padding-right: 4px; spacing: 8px;
+        Glyph { side: 19px; source: Ui.error ? @image-url("icons/alert-circle.svg") : @image-url("icons/check.svg"); colorize: body.color; }
+        VerticalLayout {
+            padding-top: 12px; padding-bottom: 12px;
+            body := Description { text: Ui.notice; color: Ui.error ? MaterialPalette.error : Style.success; font-size: 14px; vertical-alignment: center; horizontal-stretch: 1; }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton { tooltip: "Dismiss"; icon: @image-url("icons/x.svg"); clicked => { Ui.notice = ""; } }
+        }
+    }
+}
+
+export component PageTitle inherits HorizontalLayout {
+    height: 48px;
+    spacing: 8px;
+    in property <string> title;
+    Heading { text: root.title; horizontal-stretch: 1; }
+    @children
+    if Ui.compact && Ui.page != Page.account : HitArea {
+        label: "Account"; width: 44px;
+        Initial { }
+        clicked => { Ui.act(Action.account); }
+    }
+}

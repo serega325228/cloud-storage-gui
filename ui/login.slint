@@ -1,0 +1,121 @@
+import { TextField, TextButton, FilledButton, ScrollView, IconButton } from "@material";
+import { Ui, Action } from "state.slint";
+import { Brand, Style, Label, Description, Notice } from "common.slint";
+
+component LoginForm inherits VerticalLayout {
+    in property <bool> narrow;
+    private property <bool> register;
+    private property <bool> reveal;
+    private property <bool> can-submit: !Ui.busy && Ui.server != "" && username.text != "" && password.text != "";
+    spacing: 18px;
+    alignment: start;
+    function submit() {
+        if self.can-submit { Ui.connect(Ui.server, username.text, password.text, self.register); }
+    }
+
+    if root.narrow : Brand { }
+    VerticalLayout {
+        spacing: 8px;
+        padding-top: root.narrow ? 12px : 0px;
+        padding-bottom: 10px;
+        Label { text: root.register ? "Create an account" : "Sign in"; font-size: root.narrow ? 30px : 36px; font-weight: 700; letter-spacing: -1px; }
+        Description { text: root.register ? "Choose a username and a password of at least 12 characters." : "Connect to your storage server to access your files."; }
+    }
+    HorizontalLayout {
+        spacing: 8px; height: 58px;
+        server := TextField {
+            label: "Server URL"; accessible-label: "Server URL";
+            text <=> Ui.server; enabled: !Ui.busy; horizontal-stretch: 1;
+            leading-icon: @image-url("icons/server.svg");
+            accepted => { username.focus(); }
+            edited => { Ui.notice = ""; }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                tooltip: "Test connection"; icon: @image-url("icons/activity.svg");
+                enabled: !Ui.busy && Ui.server != ""; height: 44px; width: 44px;
+                clicked => { Ui.perform(Action.health, Ui.server); }
+            }
+        }
+    }
+    username := TextField {
+        label: "Username"; accessible-label: "Username"; height: 58px; enabled: !Ui.busy;
+        leading-icon: @image-url("icons/user-round.svg");
+        accepted => { password.focus(); }
+    }
+    password := TextField {
+        label: "Password"; accessible-label: "Password"; height: 58px; enabled: !Ui.busy;
+        input-type: root.reveal ? InputType.text : InputType.password;
+        leading-icon: @image-url("icons/lock-keyhole.svg");
+        trailing-icon: root.reveal ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
+        trailing-icon-clicked => { root.reveal = !root.reveal; }
+        accepted => { root.submit(); }
+    }
+    if Ui.notice != "" : Notice { }
+    VerticalLayout {
+        spacing: 12px;
+        padding-top: 6px;
+        submit-button := FilledButton {
+            text: Ui.busy ? "Connecting…" : root.register ? "Create account" : "Sign in";
+            enabled: root.can-submit;
+            height: 50px;
+            clicked => { root.submit(); }
+        }
+        TextButton {
+            height: 44px;
+            text: root.register ? "Back to sign in" : "Create an account";
+            enabled: !Ui.busy;
+            clicked => {
+                root.register = !root.register;
+                root.reveal = false;
+                password.text = "";
+                Ui.notice = "";
+                username.focus();
+            }
+        }
+    }
+}
+
+export component Login inherits Rectangle {
+    private property <bool> narrow: self.width < 820px;
+    HorizontalLayout {
+        if !root.narrow : Rectangle {
+            width: parent.width * 0.48;
+            background: Style.tint;
+            VerticalLayout {
+                padding: min(48px, parent.width * 0.085);
+                spacing: 16px;
+                Brand { }
+                Rectangle {
+                    vertical-stretch: 1;
+                    Image {
+                        source: @image-url("library.svg");
+                        width: min(parent.width, 570px); height: min(parent.height, 470px);
+                        image-fit: contain;
+                    }
+                }
+                if root.height > 540px : VerticalLayout {
+                    spacing: 8px;
+                    padding-bottom: 20px;
+                    Label { text: "Your files, connected."; font-size: min(32px, root.width / 32); letter-spacing: -0.8px; font-weight: 700; }
+                    Description { text: "Share folders, search inside documents and ask questions about your files."; font-size: 17px; }
+                }
+            }
+        }
+        view := ScrollView {
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.visible-width;
+            content-height: max(self.visible-height, body.preferred-height);
+            body := VerticalLayout {
+                width: view.visible-width;
+                height: view.content-height;
+                padding-top: 24px; padding-bottom: 24px;
+                padding-left: max(root.width < 400px ? 20px : 32px, (view.visible-width - 384px) / 2);
+                padding-right: self.padding-left;
+                alignment: center;
+                form := LoginForm { narrow: root.narrow; }
+            }
+        }
+    }
+}

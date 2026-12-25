@@ -1,0 +1,149 @@
+import { FilledButton, FilledIconButton, IconButton, OutlineButton, MaterialPalette, TextField, ListView } from "@material";
+import { Ui, Entry, Page, Panel, Action } from "state.slint";
+import { Label, Small, Glyph, FileGlyph, HitArea, Rule, Description, Style, PageTitle } from "common.slint";
+
+component FileRow inherits Rectangle {
+    in property <Entry> item;
+    in property <bool> wide;
+    in property <bool> full;
+    height: root.wide ? 60px : 72px;
+    HorizontalLayout {
+        open-item := HitArea {
+            label: root.item.name;
+            horizontal-stretch: 1;
+            clicked => { Ui.perform(Action.open, root.item.id); }
+            HorizontalLayout {
+                padding-left: 8px; spacing: 14px;
+                FileGlyph { kind: root.item.kind; }
+                VerticalLayout {
+                    alignment: center; spacing: 4px; horizontal-stretch: 1;
+                    Label { text: root.item.name; font-weight: 550; }
+                    if !root.wide : Small {
+                        text: (root.item.folder ? "Folder" : root.item.size) + "  ·  " +
+                            (root.item.index-label == "—" || root.item.index-label == "Not indexed" ? root.item.date :
+                            (root.width < 345px ? "" : root.item.date + "  ·  ") + root.item.index-label);
+                    }
+                }
+                if root.full : Small { text: root.item.date; width: 130px; font-size: 14px; }
+                if root.wide : Small { text: root.item.size; width: 86px; font-size: 14px; }
+                if root.wide : Small {
+                    text: root.item.index-label; width: 100px; font-size: 14px;
+                    color: !root.item.complete || root.item.indexing == "failed" ? MaterialPalette.error :
+                        root.item.indexing == "ready" ? Style.success : Style.muted;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                width: 48px; height: 48px;
+                tooltip: "Details and actions"; accessible-label: "Actions for " + root.item.name;
+                icon: @image-url("icons/ellipsis.svg");
+                clicked => { Ui.perform(Action.details, root.item.id); }
+            }
+        }
+    }
+    Rule { y: parent.height - self.height; }
+}
+
+component FileToolbar inherits HorizontalLayout {
+    in property <bool> small;
+    spacing: root.small ? 4px : 12px;
+    height: 56px;
+    filter := TextField {
+        label: "Filter by name"; accessible-label: "Filter by name"; text <=> Ui.filter;
+        horizontal-stretch: 1;
+        trailing-icon: Ui.filter == "" ? @image-url("icons/search.svg") : @image-url("icons/x.svg");
+        trailing-icon-clicked => { Ui.filter = ""; self.focus(); }
+    }
+    if Ui.page == Page.files : HorizontalLayout {
+        padding-top: root.small ? 4px : 6px; padding-bottom: self.padding-top;
+        spacing: root.small ? 4px : 12px;
+        if !root.small : OutlineButton {
+            text: "New folder"; icon: @image-url("icons/folder-plus.svg");
+            clicked => { Ui.show(Panel.folder); }
+        }
+        if !root.small : FilledButton {
+            text: "Upload"; icon: @image-url("icons/upload.svg");
+            clicked => { Ui.choose(false); }
+        }
+        if root.small : IconButton {
+            width: 48px; tooltip: "New folder"; icon: @image-url("icons/folder-plus.svg");
+            clicked => { Ui.show(Panel.folder); }
+        }
+        if root.small : FilledIconButton {
+            width: 48px; tooltip: "Upload"; icon: @image-url("icons/upload.svg");
+            clicked => { Ui.choose(false); }
+        }
+    }
+}
+
+export component Files inherits Rectangle {
+    private property <bool> wide: self.width >= 580px;
+    private property <bool> full: self.width >= 740px;
+    private property <string> location: Ui.folder-name == "" ? (Ui.page == Page.files ? "My files" : "Shared with me") : Ui.folder-name;
+    Timer {
+        running: Ui.indexing && !Ui.busy && Ui.panel == Panel.none && Ui.notice == "";
+        interval: 4s;
+        triggered => { Ui.act(Action.refresh); }
+    }
+    VerticalLayout {
+        x: 0px; y: 0px;
+        spacing: Ui.compact ? 12px : 20px;
+        if Ui.folder-name != "" : HitArea {
+            height: 40px; label: "Back to " + Ui.parent-name;
+            HorizontalLayout {
+                spacing: 8px;
+                Glyph { source: @image-url("icons/arrow-left.svg"); colorize: Style.primary; }
+                Label { text: Ui.parent-name; color: Style.primary; horizontal-stretch: 1; }
+            }
+            clicked => { Ui.act(Action.up); }
+        }
+        PageTitle {
+            title: root.location;
+            IconButton { tooltip: "Refresh"; icon: @image-url("icons/refresh-cw.svg"); clicked => { Ui.act(Action.refresh); } }
+        }
+        FileToolbar { small: !root.wide; }
+        VerticalLayout {
+            HorizontalLayout {
+                height: 44px; padding-left: 8px; spacing: 14px;
+                Small { text: "Name"; font-weight: 600; horizontal-stretch: 1; }
+                if root.full : Small { text: "Created"; font-weight: 600; width: 130px; }
+                if root.wide : Small { text: "Size"; font-weight: 600; width: 86px; }
+                if root.wide : Small { text: "Index status"; font-weight: 600; width: 100px; }
+                if root.wide : Rectangle { width: 40px; }
+                if !root.wide : Small { text: Ui.visible-entries.length + (Ui.visible-entries.length == 1 ? " item" : " items"); }
+            }
+            Rule { }
+            if Ui.visible-entries.length > 0 : ListView {
+                horizontal-scrollbar-policy: always-off;
+                for item in Ui.visible-entries : FileRow {
+                    item: item; wide: root.wide; full: root.full;
+                }
+            }
+            if Ui.visible-entries.length == 0 : Rectangle {
+                vertical-stretch: 1; clip: true;
+                VerticalLayout {
+                    x: 0px; y: 0px;
+                    alignment: center; spacing: 10px;
+                    if parent.height > 235px && Ui.filter == "" && Ui.page == Page.files : Image {
+                        source: @image-url("library.svg"); height: min(185px, root.height * 0.3); image-fit: contain;
+                    }
+                    if parent.height > 145px && (Ui.filter != "" || Ui.page == Page.shared) : HorizontalLayout {
+                        alignment: center;
+                        Glyph { source: Ui.filter != "" ? @image-url("icons/search.svg") : @image-url("icons/users.svg"); side: 40px; colorize: Style.primary; }
+                    }
+                    Label {
+                        text: Ui.filter != "" ? "No matching names" : Ui.page == Page.shared ? "Nothing shared yet" : "This folder is empty";
+                        horizontal-alignment: center; font-size: 20px; font-weight: 650;
+                    }
+                    Description {
+                        text: Ui.filter != "" ? "Try a different name or clear the filter." : Ui.page == Page.shared ?
+                            "Files and folders shared with your username appear here." : "Upload a file or create a folder to get started.";
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}

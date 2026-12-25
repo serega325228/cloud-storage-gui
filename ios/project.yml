@@ -1,0 +1,40 @@
+name: CloudStorage
+settings:
+  ENABLE_USER_SCRIPT_SANDBOXING: NO
+targets:
+  CloudStorage:
+    type: application
+    platform: iOS
+    deploymentTarget: "15.0"
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.sereg.cloudstorage
+      TARGETED_DEVICE_FAMILY: "1,2"
+      ENABLE_DEBUG_DYLIB: NO
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Cloud Storage
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        CADisableMinimumFrameDurationOnPhone: true
+        NSLocalNetworkUsageDescription: Connect to your Cloud Storage server on the local network.
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+          - UIInterfaceOrientationPortraitUpsideDown
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Slint
+                UISceneDelegateClassName: SlintWindowSceneDelegate
+    sources: []
+    postCompileScripts:
+      - name: Build Cloud Storage with Cargo
+        script: /bin/bash "$SRCROOT/build.bash"
+        basedOnDependencyAnalysis: false
+        showEnvVars: false
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)

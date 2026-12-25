@@ -1,0 +1,56 @@
+import { ScrollView, TextButton, IconButton, OutlineButton } from "@material";
+import { Ui, Action, Panel } from "state.slint";
+import { PageTitle, Label, Description, Small, Rule, Style, Initial, Glyph } from "common.slint";
+
+export component Account inherits ScrollView {
+    horizontal-scrollbar-policy: always-off;
+    content-width: self.visible-width;
+    content-height: body.preferred-height;
+    body := VerticalLayout {
+        width: root.visible-width;
+        spacing: 20px; padding-bottom: 24px;
+        PageTitle {
+            title: "Account";
+            IconButton { tooltip: "Refresh sessions"; icon: @image-url("icons/refresh-cw.svg"); clicked => { Ui.act(Action.refresh); } }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            Initial { }
+            VerticalLayout {
+                spacing: 4px;
+                Label { text: Ui.username; font-weight: 650; font-size: 18px; }
+                Small { text: Ui.server; }
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            OutlineButton { text: "Sign out"; height: 44px; icon: @image-url("icons/log-out.svg"); clicked => { Ui.act(Action.logout); } }
+        }
+        VerticalLayout {
+            padding-top: 12px; spacing: 8px;
+            Label { text: "Active sessions"; font-weight: 650; font-size: 20px; }
+            Description { text: "Revoke a session to sign that device out immediately."; }
+        }
+        VerticalLayout {
+            Rule { }
+            for session in Ui.sessions : VerticalLayout {
+                HorizontalLayout {
+                    spacing: 12px;
+                    padding-top: 16px; padding-bottom: 16px;
+                    if root.width > 480px : Glyph { source: @image-url("icons/monitor.svg"); }
+                    VerticalLayout {
+                        spacing: 4px; horizontal-stretch: 1;
+                        Label { text: session.current ? "This session" : "Other session"; font-weight: 650; }
+                        Description { text: session.id; font-size: 12px; wrap: char-wrap; }
+                        Description { text: "Started " + session.created + "\nExpires " + session.expires; font-size: 13px; }
+                    }
+                    if !session.current : TextButton {
+                        text: "Revoke";
+                        clicked => { Ui.revoke-id = session.id; Ui.show(Panel.revoke); }
+                    }
+                }
+                Rule { }
+            }
+        }
+    }
+}

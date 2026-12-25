@@ -1,0 +1,162 @@
+import "fonts/DM-Sans.ttf";
+import { Palette } from "std-widgets.slint";
+import { MaterialWindow, MaterialPalette, NavigationBar, CircularProgressIndicator, IconButton } from "@material";
+import { Ui, Page, Panel, Action, Entry, Person, SessionRow, Citation, Exchange } from "state.slint";
+import { Style, Label, Small, Glyph, Brand, Rule, Command, HitArea, Initial, Notice } from "common.slint";
+import { Login } from "login.slint";
+import { Files } from "files.slint";
+import { Research } from "research.slint";
+import { Account } from "account.slint";
+import { Panels } from "panels.slint";
+
+export { Ui, Page, Panel, Action, Entry, Person, SessionRow, Citation, Exchange }
+
+component Sidebar inherits Rectangle {
+    background: Style.rail;
+    width: 238px;
+    VerticalLayout {
+        padding: 18px; padding-top: 24px; padding-bottom: 20px;
+        spacing: 6px;
+        HorizontalLayout { padding-left: 6px; Brand { } }
+        Rectangle { height: 24px; }
+        Command {
+            label: "My files"; icon: @image-url("icons/hard-drive.svg"); active: Ui.page == Page.files;
+            clicked => { Ui.act(Action.files); }
+        }
+        Command {
+            label: "Shared with me"; icon: @image-url("icons/users.svg"); active: Ui.page == Page.shared;
+            clicked => { Ui.act(Action.shared); }
+        }
+        VerticalLayout { padding-top: 10px; padding-bottom: 10px; Rule { } }
+        Command {
+            label: "Content search"; icon: @image-url("icons/search.svg"); active: Ui.page == Page.search;
+            clicked => { Ui.act(Action.search); }
+        }
+        Command {
+            label: "File chat"; icon: @image-url("icons/messages-square.svg"); active: Ui.page == Page.chat;
+            clicked => { Ui.act(Action.chat); }
+        }
+        Rectangle { vertical-stretch: 1; }
+        Rule { }
+        profile := HitArea {
+            label: "Account"; height: 68px;
+            HorizontalLayout {
+                spacing: 10px; padding-left: 6px; padding-right: 6px;
+                Initial { }
+                VerticalLayout {
+                    alignment: center; spacing: 2px; horizontal-stretch: 1;
+                    Label { text: Ui.username; font-weight: 650; }
+                    Small { text: "Account"; }
+                }
+                Glyph { source: @image-url("icons/chevron-right.svg"); side: 18px; }
+            }
+            clicked => { Ui.act(Action.account); }
+        }
+    }
+}
+
+component Workspace inherits Rectangle {
+    HorizontalLayout {
+        if !Ui.compact : Sidebar { }
+        VerticalLayout {
+            VerticalLayout {
+                padding-left: Style.inset; padding-right: Style.inset;
+                padding-top: Ui.compact ? 12px : 24px; padding-bottom: Ui.compact ? 8px : 24px;
+                spacing: 10px;
+                if Ui.notice != "" && Ui.panel == Panel.none : Notice { }
+                if Ui.page == Page.files || Ui.page == Page.shared : Files { }
+                if Ui.page == Page.search || Ui.page == Page.chat : Research { }
+                if Ui.page == Page.account : Account { }
+            }
+            if Ui.compact && root.height < 440px : HorizontalLayout {
+                height: 44px;
+                IconButton { tooltip: "Files"; icon: @image-url("icons/hard-drive.svg"); clicked => { Ui.act(Action.files); } }
+                IconButton { tooltip: "Shared"; icon: @image-url("icons/users.svg"); clicked => { Ui.act(Action.shared); } }
+                IconButton { tooltip: "Search"; icon: @image-url("icons/search.svg"); clicked => { Ui.act(Action.search); } }
+                IconButton { tooltip: "Chat"; icon: @image-url("icons/messages-square.svg"); clicked => { Ui.act(Action.chat); } }
+            }
+            if Ui.compact && root.height >= 440px : NavigationBar {
+                height: 80px;
+                items: [
+                    { text: "Files", icon: @image-url("icons/hard-drive.svg") },
+                    { text: "Shared", icon: @image-url("icons/users.svg") },
+                    { text: "Search", icon: @image-url("icons/search.svg") },
+                    { text: "Chat", icon: @image-url("icons/messages-square.svg") },
+                ];
+                current-index <=> Ui.tab;
+                index-changed(index) => { Ui.navigate(index); }
+            }
+        }
+    }
+    if Ui.busy && Ui.panel == Panel.none : Rectangle {
+        background: #ffffff66;
+        TouchArea { }
+        CircularProgressIndicator { height: 42px; indeterminate: true; }
+    }
+}
+
+export component App inherits MaterialWindow {
+    title: "Cloud Storage";
+    icon: @image-url("mark.svg");
+    preferred-width: 1100px; preferred-height: 740px;
+    min-width: 320px; min-height: 320px;
+    default-font-family: "DM Sans"; default-font-size: 15px;
+    background: Style.paper;
+    disable-hover: Ui.mobile;
+    init => {
+        Palette.color-scheme = ColorScheme.light;
+        MaterialPalette.schemes.light.primary = Style.primary;
+        MaterialPalette.schemes.light.onSurface = Style.ink;
+        MaterialPalette.schemes.light.onSurfaceVariant = Style.muted;
+        MaterialPalette.schemes.light.surfaceContainerHighest = #f1f5fb;
+        MaterialPalette.schemes.light.surfaceContainer = Style.rail;
+        MaterialPalette.schemes.light.secondaryContainer = #dbe7ff;
+        MaterialPalette.schemes.light.outline = #91a2bd;
+        Ui.compact = root.width < 850px || root.height < 500px;
+    }
+    changed width => { Ui.compact = root.width < 850px || root.height < 500px; }
+    changed height => { Ui.compact = root.width < 850px || root.height < 500px; }
+    Rectangle {
+        x: root.safe-area-insets.left; y: root.safe-area-insets.top;
+        width: root.width - self.x - root.safe-area-insets.right;
+        height: root.height - self.y - max(root.safe-area-insets.bottom, root.virtual-keyboard-size.height);
+        clip: true;
+        keys := FocusScope {
+            focus-on-tab-navigation: false;
+            private property <Page> page: Ui.page;
+            private property <string> folder: Ui.folder-name;
+            private property <Panel> panel: Ui.panel;
+            // Reclaim focus when the focused row, page or sheet disappears.
+            changed page => { if Ui.username != "" && Ui.panel == Panel.none { self.focus(); } }
+            changed folder => { if Ui.username != "" && Ui.panel == Panel.none { self.focus(); } }
+            changed panel => { if Ui.panel == Panel.none { self.focus(); } }
+            capture-key-pressed(event) => {
+                if event.text == Key.Escape || event.text == Key.Back {
+                    if Ui.panel != Panel.none {
+                        if !Ui.busy {
+                            self.focus();
+                            Ui.dismiss();
+                        }
+                        return accept;
+                    }
+                    if Ui.username != "" && !Ui.busy {
+                        if Ui.page == Page.files || Ui.page == Page.shared {
+                            if Ui.filter != "" { Ui.filter = ""; return accept; }
+                            if Ui.folder-name != "" { Ui.act(Action.up); return accept; }
+                        }
+                        if Ui.page != Page.files { Ui.act(Action.files); return accept; }
+                    }
+                }
+                return reject;
+            }
+            if Ui.username == "" : Login { }
+            if Ui.username != "" : Workspace { init => { keys.focus(); } }
+            if Ui.panel != Panel.none : Panels { }
+        }
+    }
+    Timer {
+        running: Ui.notice != "" && !Ui.error;
+        interval: 4s;
+        triggered => { Ui.notice = ""; }
+    }
+}

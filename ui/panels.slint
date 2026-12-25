@@ -1,0 +1,248 @@
+import { ScrollView, TextField, IconButton, FilledButton, OutlineButton, TextButton, CheckBox, CheckState, LinearProgressIndicator, CircularProgressIndicator, MaterialPalette } from "@material";
+import { Ui, Action, Panel } from "state.slint";
+import { Style, Rule, Glyph, Label, Description, Small, Command, FileGlyph, HitArea, Notice } from "common.slint";
+
+component FileActions inherits VerticalLayout {
+    spacing: 4px;
+    HorizontalLayout {
+        spacing: 12px; padding-bottom: 12px;
+        FileGlyph { kind: Ui.selected.kind; side: 34px; }
+        VerticalLayout {
+            spacing: 4px;
+            Description { text: Ui.selected.name; font-size: 18px; font-weight: 650; color: Style.ink; wrap: char-wrap; }
+            Small { text: (Ui.selected.folder ? "Folder" : Ui.selected.size) + "  ·  " + Ui.selected.timestamp; }
+        }
+    }
+    if !Ui.selected.owned : Description { text: "Read only. Owner: " + Ui.selected.owner; font-size: 13px; }
+    if !Ui.selected.complete : Description { text: Ui.selected.offset + " uploaded. Select the original file to continue."; }
+    if Ui.selected.method != "" && Ui.selected.complete : Description {
+        text: Ui.selected.method + "  ·  " + Ui.selected.index-label;
+        color: Ui.selected.indexing == "ready" ? Style.success : Style.muted;
+    }
+    if Ui.selected.index-error != "" : Description { text: Ui.selected.index-error; color: MaterialPalette.error; }
+    Rectangle { height: 6px; }
+    Rule { }
+    if !Ui.selected.folder && Ui.selected.complete : Command {
+        label: "Download"; icon: @image-url("icons/download.svg");
+        clicked => { if Ui.mobile { Ui.act(Action.save); } else { Ui.show(Panel.save); } }
+    }
+    if !Ui.selected.complete && Ui.selected.owned : Command {
+        label: "Resume upload"; icon: @image-url("icons/upload.svg"); clicked => { Ui.choose(true); }
+    }
+    if Ui.selected.owned && Ui.selected.complete : Command {
+        label: "Share and manage access"; icon: @image-url("icons/share-2.svg"); arrow: true;
+        clicked => { Ui.act(Action.shares); }
+    }
+    if Ui.selected.indexing == "ready" : Command {
+        label: "Search this file"; icon: @image-url("icons/search.svg"); clicked => { Ui.act(Action.search-file); }
+    }
+    if Ui.selected.indexing == "ready" : Command {
+        label: "Chat with this file"; icon: @image-url("icons/messages-square.svg"); clicked => { Ui.act(Action.chat-file); }
+    }
+    if Ui.selected.can-index : Command {
+        label: Ui.selected.indexing == "ready" ? "Reindex file" : Ui.selected.indexing == "failed" ? "Retry indexing" : "Index for search and chat";
+        icon: @image-url("icons/scan-text.svg"); clicked => { Ui.act(Action.index); }
+    }
+    if Ui.selected.owned : VerticalLayout {
+        spacing: 4px;
+        Command { label: "Rename"; icon: @image-url("icons/pencil.svg"); clicked => { Ui.show(Panel.rename); } }
+        Command { label: "Move"; icon: @image-url("icons/folder-input.svg"); arrow: true; clicked => { Ui.act(Action.move); } }
+        Rule { }
+        Command { label: "Delete"; icon: @image-url("icons/trash-2.svg"); danger: true; clicked => { Ui.show(Panel.remove); } }
+    }
+}
+
+component NameEditor inherits VerticalLayout {
+    spacing: 16px;
+    name := TextField {
+        text: Ui.panel == Panel.rename ? Ui.selected.name : "";
+        label: Ui.panel == Panel.rename ? "New name" : "Folder name";
+        accessible-label: self.label; height: 56px;
+        init => { self.focus(); self.select-all(); }
+        accepted => { if self.text != "" { root.apply(); } }
+    }
+    FilledButton {
+        height: 46px; text: Ui.panel == Panel.folder ? "Create folder" : "Rename"; enabled: name.text != "";
+        clicked => { root.apply(); }
+    }
+    function apply() { Ui.perform(Ui.panel == Panel.folder ? Action.folder : Action.rename, name.text); }
+}
+
+component MovePicker inherits VerticalLayout {
+    spacing: 8px;
+    Description { text: "Choose a destination for “" + Ui.selected.name + "”."; }
+    HorizontalLayout {
+        height: 48px; spacing: 6px;
+        if !Ui.destination-root : IconButton { tooltip: "Parent folder"; icon: @image-url("icons/arrow-left.svg"); clicked => { Ui.act(Action.move-up); } }
+        Label { text: Ui.destination; font-weight: 650; horizontal-stretch: 1; }
+    }
+    Rule { }
+    if Ui.destinations.length == 0 : Small { text: "No subfolders"; height: 48px; }
+    for folder in Ui.destinations : Command {
+        label: folder.name; icon: @image-url("icons/folder.svg"); arrow: true;
+        clicked => { Ui.perform(Action.move, folder.id); }
+    }
+    FilledButton { height: 46px; text: "Move here"; clicked => { Ui.act(Action.move-here); } }
+}
+
+component Sharing inherits VerticalLayout {
+    spacing: 16px;
+    Description { text: "People you add can read and download “" + Ui.selected.name + "”" + (Ui.selected.folder ? " and its contents." : "."); }
+    recipient := TextField {
+        label: "Username"; accessible-label: self.label; height: 56px;
+        accepted => { if self.text != "" { Ui.perform(Action.grant, self.text); } }
+    }
+    FilledButton {
+        height: 46px; text: "Share"; enabled: recipient.text != ""; icon: @image-url("icons/user-round-plus.svg");
+        clicked => { Ui.perform(Action.grant, recipient.text); }
+    }
+    Rule { }
+    Label { text: "Direct access"; font-weight: 650; }
+    if Ui.recipients.length == 0 : Small { text: "Not shared directly with anyone."; }
+    for person in Ui.recipients : HorizontalLayout {
+        height: 44px; spacing: 8px;
+        Glyph { source: @image-url("icons/user-round.svg"); }
+        Label { text: person.name; horizontal-stretch: 1; }
+        TextButton { text: "Remove"; accessible-label: "Remove " + person.name; clicked => { Ui.perform(Action.unshare, person.id); } }
+    }
+}
+
+component FilePicker inherits VerticalLayout {
+    spacing: 16px;
+    private property <bool> save: Ui.panel == Panel.save;
+    private property <Action> operation: save ? Action.save : Ui.resuming ? Action.pick-resume : Action.pick;
+    if root.save : Description { text: "Save a copy of “" + Ui.selected.name + "”. Choose a new name to avoid replacing an existing file."; }
+    if !root.save && Ui.resuming : Description { text: "Choose the original “" + Ui.selected.name + "”. A different file of the same size will corrupt the upload."; }
+    FilledButton {
+        height: 46px; text: root.save ? "Choose destination" : "Choose file"; icon: @image-url("icons/folder-open.svg");
+        clicked => { Ui.act(root.operation); }
+    }
+    if !Ui.mobile : VerticalLayout {
+        spacing: 12px; padding-top: 6px;
+        path := TextField {
+            label: root.save ? "Or enter a destination path" : "Or enter a file path";
+            accessible-label: self.label; height: 56px;
+            accepted => { if self.text != "" { Ui.perform(root.operation, self.text); } }
+        }
+        OutlineButton {
+            height: 44px; text: root.save ? "Save to path" : "Use this file"; enabled: path.text != "";
+            clicked => { if path.text != "" { Ui.perform(root.operation, path.text); } }
+        }
+    }
+}
+
+component Upload inherits VerticalLayout {
+    spacing: 14px;
+    private property <bool> index;
+    Description { text: Ui.upload-name; color: Style.ink; font-size: 18px; font-weight: 600; wrap: char-wrap; }
+    Description { text: Ui.upload-size + "  ·  " + (Ui.folder-name != "" ? Ui.folder-name : "My files"); }
+    if Ui.upload-method != "" : HorizontalLayout {
+        height: 56px;
+        CheckBox {
+            accessible-label: "Index for search and chat";
+            checked-state-changed(state) => { root.index = state == CheckState.checked; }
+        }
+        Description { text: "Index for search and chat" + (Ui.upload-method == "ocr" ? " using image OCR" : ""); vertical-alignment: center; horizontal-stretch: 1; }
+    }
+    if Ui.upload-method == "" : Description { text: "Indexing is unavailable for this file or server."; font-size: 14px; }
+    FilledButton {
+        height: 46px; text: "Upload file"; icon: @image-url("icons/upload.svg");
+        clicked => { Ui.act(root.index ? Action.upload-indexed : Action.upload); }
+    }
+}
+
+component TransferPanel inherits VerticalLayout {
+    spacing: 16px;
+    Description { text: Ui.transfer-title; color: Style.ink; wrap: char-wrap; }
+    LinearProgressIndicator { progress: Ui.progress; }
+    Small { text: Ui.progress-label; }
+    if Ui.busy : OutlineButton { height: 46px; text: "Pause"; icon: @image-url("icons/pause.svg"); clicked => { Ui.pause(); } }
+    if !Ui.busy : FilledButton { height: 46px; text: "Resume"; icon: @image-url("icons/rotate-ccw.svg"); clicked => { Ui.act(Action.resume); } }
+    if !Ui.busy : TextButton { text: "Close transfer"; clicked => { Ui.dismiss(); } }
+}
+
+component Confirmation inherits VerticalLayout {
+    spacing: 16px;
+    private property <bool> revoke: Ui.panel == Panel.revoke;
+    Description { text: revoke ? "This will immediately sign out the session " + Ui.revoke-id + "." : "Permanently delete “" + Ui.selected.name + "”? This cannot be undone."; }
+    HorizontalLayout {
+        spacing: 8px; alignment: end;
+        TextButton { text: "Cancel"; clicked => { Ui.dismiss(); } }
+        FilledButton {
+            text: root.revoke ? "Revoke" : "Delete";
+            clicked => { if root.revoke { Ui.perform(Action.revoke, Ui.revoke-id); } else { Ui.act(Action.remove); } }
+        }
+    }
+}
+
+export component Panels inherits Rectangle {
+    background: #10254a66;
+    private property <string> title: Ui.panel == Panel.info ? "Details and actions" :
+        Ui.panel == Panel.folder ? "New folder" : Ui.panel == Panel.rename ? "Rename" :
+        Ui.panel == Panel.share ? "Share" : Ui.panel == Panel.move ? "Move to" :
+        Ui.panel == Panel.remove ? "Delete permanently" : Ui.panel == Panel.revoke ? "Revoke session" :
+        Ui.panel == Panel.save ? "Download" : Ui.panel == Panel.transfer ? (Ui.busy ? "Transfer" : "Transfer paused") :
+        Ui.panel == Panel.pick && Ui.resuming ? "Resume upload" : "Upload";
+    private property <Panel> active: Ui.panel;
+    function enter() {
+        // NameEditor focuses and selects its own field.
+        if Ui.panel != Panel.none && Ui.panel != Panel.folder && Ui.panel != Panel.rename {
+            start.focus();
+        }
+    }
+    init => { self.enter(); }
+    changed active => { self.enter(); }
+
+    // Wrap tab traversal at the edges of the sheet, not in the workspace.
+    start := FocusScope {
+        width: 1px; height: 1px; focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift) { end.focus(); }
+            return reject;
+        }
+    }
+    TouchArea { clicked => { if Ui.panel != Panel.transfer { Ui.dismiss(); } } }
+    sheet := Rectangle {
+        width: min(root.width - (Ui.compact ? 0px : 40px), 456px);
+        height: min(root.height - (Ui.compact ? 8px : 48px), 86px + stack.preferred-height);
+        y: Ui.compact ? root.height - self.height : (root.height - self.height) / 2;
+        background: Style.paper; border-radius: 22px;
+        border-bottom-left-radius: Ui.compact ? 0px : 22px;
+        border-bottom-right-radius: Ui.compact ? 0px : 22px;
+        TouchArea { }
+        VerticalLayout {
+            padding-top: 14px; padding-bottom: 20px; padding-left: 20px; padding-right: 14px;
+            spacing: 8px;
+            HorizontalLayout {
+                height: 44px; spacing: 8px;
+                Label { text: root.title; font-size: 21px; font-weight: 700; horizontal-stretch: 1; }
+                if Ui.busy && Ui.panel != Panel.transfer : CircularProgressIndicator { height: 40px; indeterminate: true; }
+                if !Ui.busy : IconButton { tooltip: "Close"; icon: @image-url("icons/x.svg"); clicked => { Ui.dismiss(); } }
+            }
+            view := ScrollView {
+                horizontal-scrollbar-policy: always-off;
+                content-width: self.visible-width;
+                content-height: stack.preferred-height;
+                stack := VerticalLayout {
+                    width: view.visible-width; spacing: 14px; padding-top: 4px; padding-bottom: 4px;
+                    if Ui.notice != "" : Notice { }
+                    if Ui.panel == Panel.info : FileActions { }
+                    if Ui.panel == Panel.folder || Ui.panel == Panel.rename : NameEditor { }
+                    if Ui.panel == Panel.move : MovePicker { }
+                    if Ui.panel == Panel.share : Sharing { }
+                    if Ui.panel == Panel.pick || Ui.panel == Panel.save : FilePicker { }
+                    if Ui.panel == Panel.upload : Upload { }
+                    if Ui.panel == Panel.transfer : TransferPanel { }
+                    if Ui.panel == Panel.remove || Ui.panel == Panel.revoke : Confirmation { }
+                }
+            }
+        }
+    }
+    end := FocusScope {
+        width: 1px; height: 1px; focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Tab && !event.modifiers.shift { start.focus(); }
+            return reject;
+        }
+    }
+}

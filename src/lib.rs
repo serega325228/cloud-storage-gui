@@ -1,0 +1,233 @@
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+};
+
+use anyhow::{Result, ensure};
+use slint::{ComponentHandle, ModelExt, ModelRc, VecModel};
+
+#[cfg(target_os = "android")]
+mod android;
+mod api;
+mod drive;
+#[cfg(target_os = "ios")]
+mod ios;
+mod presentation;
+mod transfer;
+
+slint::include_modules!();
+
+enum Request {
+    Connect {
+        server: String,
+        username: String,
+        password: String,
+        register: bool,
+    },
+    Perform(Action, String),
+    Submit(String, u8),
+}
+
+struct Display {
+    window: slint::Weak<App>,
+    paused: Arc<AtomicBool>,
+}
+
+impl Display {
+    fn update(&self, apply: impl FnOnce(Ui<'_>) + Send + 'static) {
+        let _ = self
+            .window
+            .upgrade_in_event_loop(move |app| apply(app.global::<Ui>()));
+    }
+
+    fn message(&self, text: impl Into<String>) {
+        let text = text.into();
+        self.update(move |ui| {
+            ui.set_error(false);
+            ui.set_notice(text.into());
+        });
+    }
+
+    fn clear(&self) {
+        self.update(|ui| {
+            ui.set_username(Default::default());
+            ui.set_initial(Default::default());
+            ui.set_panel(Panel::None);
+            ui.set_page(Page::Files);
+            ui.set_tab(0);
+            ui.set_filter(Default::default());
+            ui.set_folder_name(Default::default());
+            ui.set_parent_name(Default::default());
+            ui.set_entries(ModelRc::default());
+            ui.set_visible_entries(ModelRc::default());
+            ui.set_indexing(false);
+            ui.set_selected(Entry::default());
+            ui.set_sessions(ModelRc::default());
+            ui.set_recipients(ModelRc::default());
+            ui.set_destinations(ModelRc::default());
+            ui.set_destination(Default::default());
+            ui.set_revoke_id(Default::default());
+            ui.set_upload_name(Default::default());
+            ui.set_transfer_title(Default::default());
+            drive::clear_answers(&ui);
+        });
+    }
+}
+
+// A single owner serializes refresh token rotation and file mutations. Only UI
+// updates cross back into the event loop; pickers, hashing and HTTP never do.
+fn worker(rx: mpsc::Receiver<Request>, display: Display) {
+    let mut drive: Option<drive::Drive> = None;
+    for request in rx {
+        let result = (|| -> Result<()> {
+            match request {
+                Request::Connect {
+                    server,
+                    username,
+                    password,
+                    register,
+                } => {
+                    ensure!(
+                        !username.trim().is_empty() && !password.is_empty(),
+                        "Enter a username and password."
+                    );
+                    let mut api = api::Client::new(server.trim())?;
+                    let account = api.authenticate(username.trim(), &password, register)?;
+                    drop(password);
+                    let username = account.username.clone();
+                    display.update(move |ui| {
+                        ui.set_server(server.trim().into());
+                        ui.set_initial(
+                            username
+                                .chars()
+                                .take(1)
+                                .collect::<String>()
+                                .to_uppercase()
+                                .into(),
+                        );
+                        ui.set_username(username.into());
+                        ui.set_conversation(ModelRc::new(VecModel::default()));
+                    });
+                    let active = drive.insert(drive::Drive::new(api, account.user_id));
+                    active.perform(Action::Files, String::new(), &display)
+                }
+                Request::Perform(Action::Health, server) => {
+                    api::Client::new(server.trim())?.health()?;
+                    display.message("Server is reachable.");
+                    Ok(())
+                }
+                _ => {
+                    let Some(active) = &mut drive else {
+                        return Ok(());
+                    };
+                    match request {
+                        Request::Perform(Action::Logout, _) => {
+                            let result = active.api.logout();
+                            drive = None;
+                            display.clear();
+                            result.map_err(|_| anyhow::anyhow!("Signed out locally. The server could not confirm revocation. Check your sessions after signing in again."))
+                        }
+                        Request::Perform(action, value) => active.perform(action, value, &display),
+                        Request::Submit(query, limit) => active.submit(query, limit, &display),
+                        Request::Connect { .. } => unreachable!(),
+                    }
+                }
+            }
+        })();
+        let expired = drive.as_ref().is_some_and(|d| !d.api.signed_in());
+        if expired {
+            drive = None;
+            display.clear();
+        }
+        display.update(move |ui| {
+            ui.set_busy(false);
+            ui.set_tab(match ui.get_page() {
+                Page::Files => 0,
+                Page::Shared => 1,
+                Page::Search => 2,
+                Page::Chat => 3,
+                Page::Account => 4,
+            });
+            if expired {
+                ui.set_error(true);
+                ui.set_notice("Your session ended. Sign in again.".into());
+            } else if let Err(err) = result {
+                ui.set_error(true);
+                ui.set_notice(format!("{err:#}").into());
+            }
+        });
+    }
+}
+
+pub fn run() -> Result<(), slint::PlatformError> {
+    let window = App::new()?;
+    let ui = window.global::<Ui>();
+    let mobile = cfg!(any(target_os = "android", target_os = "ios"));
+    ui.set_mobile(mobile);
+    let default = if mobile { "" } else { "http://127.0.0.1:3000" };
+    ui.set_server(
+        std::env::var("CLOUD_STORAGE_URL")
+            .unwrap_or_else(|_| default.into())
+            .into(),
+    );
+    let (tx, rx) = mpsc::channel();
+    let paused = Arc::new(AtomicBool::new(false));
+    let display = Display {
+        window: window.as_weak(),
+        paused: paused.clone(),
+    };
+    thread::spawn(move || worker(rx, display));
+
+    let weak = window.as_weak();
+    let stop = paused.clone();
+    let send = move |request| {
+        let app = weak.unwrap();
+        let ui = app.global::<Ui>();
+        if ui.get_busy() {
+            return;
+        }
+        stop.store(false, Ordering::Relaxed);
+        ui.set_notice(Default::default());
+        ui.set_busy(true);
+        if tx.send(request).is_err() {
+            ui.set_busy(false);
+            ui.set_error(true);
+            ui.set_notice("The connection worker stopped. Restart the app.".into());
+        }
+    };
+    let connect = send.clone();
+    ui.on_connect(move |server, name, password, register| {
+        connect(Request::Connect {
+            server: server.into(),
+            username: name.into(),
+            password: password.into(),
+            register,
+        })
+    });
+    let perform = send.clone();
+    ui.on_perform(move |action, value| perform(Request::Perform(action, value.into())));
+    ui.on_submit(move |question, limit| {
+        send(Request::Submit(question.into(), limit.clamp(1, 20) as u8))
+    });
+    let stop = paused.clone();
+    ui.on_pause(move || stop.store(true, Ordering::Relaxed));
+    let weak = window.as_weak();
+    ui.on_find(move |filter| {
+        let app = weak.unwrap();
+        let ui = app.global::<Ui>();
+        let rows = ui.get_entries();
+        let term = filter.trim().to_lowercase();
+        ui.set_visible_entries(if term.is_empty() {
+            rows
+        } else {
+            ModelRc::new(rows.filter(move |row| row.name.to_lowercase().contains(&term)))
+        });
+    });
+    let result = window.run();
+    paused.store(true, Ordering::Relaxed);
+    result
+}

@@ -1,0 +1,5 @@
+# Ubuntu/WSL prerequisites: rustup target add x86_64-pc-windows-gnu
+# and the gcc-mingw-w64-x86-64-win32 package. WSL interop runs the .exe.
+[alias]
+build-win = "build --target x86_64-pc-windows-gnu --bin cloud-storage-gui"
+run-win = "run --target x86_64-pc-windows-gnu --bin cloud-storage-gui"

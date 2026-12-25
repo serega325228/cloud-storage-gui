@@ -1,0 +1,92 @@
+export enum Page { files, shared, search, chat, account }
+export enum Panel { none, info, folder, rename, move, remove, share, pick, upload, save, transfer, revoke }
+export enum Action {
+    files, shared, search, chat, account, refresh, up, open, details, folder, rename, remove,
+    move, move-up, move-here, shares, grant, unshare, index, search-file, chat-file,
+    clear-scope, new-chat, pick, pick-resume, upload, upload-indexed, save, resume,
+    discard, revoke, logout, health
+}
+
+export struct Entry {
+    id: string, name: string, folder: bool, owned: bool, complete: bool,
+    kind: string, size: string, date: string, timestamp: string, owner: string,
+    indexing: string, index-label: string, method: string, index-error: string,
+    can-index: bool, offset: string,
+}
+export struct Person { id: string, name: string }
+export struct SessionRow { id: string, current: bool, created: string, expires: string }
+export struct Citation { id: string, name: string, excerpt: string, score: string }
+export struct Exchange { question: string, answer: string, sources: [Citation] }
+
+export global Ui {
+    in property <bool> mobile;
+    in-out property <bool> busy;
+    in-out property <string> notice;
+    in-out property <bool> error;
+    in-out property <string> server;
+    in property <string> username;
+    in property <string> initial;
+    in property <Page> page;
+    in-out property <Panel> panel;
+    in property <string> folder-name;
+    in property <string> parent-name;
+    in property <[Entry]> entries;
+    in property <[Entry]> visible-entries;
+    in-out property <string> filter;
+    in property <bool> indexing;
+    in property <Entry> selected;
+    in property <[Person]> destinations;
+    in property <string> destination;
+    in property <bool> destination-root;
+    in property <[Person]> recipients;
+    in property <[SessionRow]> sessions;
+    in-out property <string> revoke-id;
+    in-out property <bool> resuming;
+    in property <string> upload-name;
+    in property <string> upload-size;
+    in property <string> upload-method;
+    in property <string> transfer-title;
+    in property <string> progress-label;
+    in property <float> progress;
+    in property <string> scope;
+    in property <[Citation]> hits;
+    in property <string> last-query;
+    in-out property <string> question;
+    in-out property <int> limit: 5;
+    in property <[Exchange]> conversation;
+    in-out property <bool> compact;
+    in-out property <int> tab;
+
+    callback connect(string, string, string, bool);
+    callback perform(Action, string);
+    callback submit(string, int);
+    callback find(string);
+    callback pause();
+    changed filter => { self.find(self.filter); }
+    changed entries => { self.find(self.filter); }
+
+    public function act(action: Action) { self.perform(action, ""); }
+    public function navigate(index: int) {
+        self.act(index == 0 ? Action.files : index == 1 ? Action.shared :
+            index == 2 ? Action.search : index == 3 ? Action.chat : Action.account);
+    }
+    public function choose(resume: bool) {
+        self.resuming = resume;
+        if self.mobile && !resume { self.act(Action.pick); }
+        else { self.show(Panel.pick); }
+    }
+    public function show(kind: Panel) {
+        if !self.busy {
+            self.notice = "";
+            self.panel = kind;
+        }
+    }
+    public function dismiss() {
+        if self.busy { return; }
+        if self.panel == Panel.transfer || self.panel == Panel.upload {
+            self.act(Action.discard);
+        } else {
+            self.show(Panel.none);
+        }
+    }
+}

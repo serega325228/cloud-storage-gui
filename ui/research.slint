@@ -1,0 +1,138 @@
+import { ScrollView, FilledIconButton, IconButton, TextField, TextButton } from "@material";
+import { Ui, Action, Page, Citation } from "state.slint";
+import { PageTitle, Label, Small, Description, HitArea, Glyph, Style, Rule } from "common.slint";
+
+component Sources inherits VerticalLayout {
+    in property <[Citation]> items;
+    for hit[i] in root.items : VerticalLayout {
+        spacing: 4px; padding-bottom: 14px;
+        HitArea {
+            height: 44px; label: hit.name;
+            HorizontalLayout {
+                spacing: 8px;
+                Label { text: "[" + (i + 1) + "]  " + hit.name; font-weight: 600; color: Style.primary; horizontal-stretch: 1; }
+                Small { text: "Score " + hit.score; }
+                Glyph { side: 18px; source: @image-url("icons/chevron-right.svg"); }
+            }
+            clicked => { Ui.perform(Action.details, hit.id); }
+        }
+        Description { text: hit.excerpt; font-size: 14px; }
+    }
+}
+
+component ChatTurn inherits VerticalLayout {
+    in property <string> question;
+    in property <string> answer;
+    in property <[Citation]> sources;
+    spacing: 12px; padding-top: 8px;
+    Rectangle {
+        background: Style.tint; border-radius: 12px;
+        height: prompt.preferred-height;
+        prompt := HorizontalLayout {
+            padding: 14px;
+            Description { text: root.question; color: Style.ink; font-weight: 600; }
+        }
+    }
+    Description { text: root.answer; color: Style.ink; font-size: 16px; }
+    if root.sources.length > 0 : VerticalLayout {
+        toggle := HitArea {
+            in-out property <bool> expanded;
+            height: 44px; label: (self.expanded ? "Hide sources" : "Show sources") + " (" + root.sources.length + ")";
+            HorizontalLayout {
+                spacing: 8px;
+                Glyph { side: 18px; source: @image-url("icons/chevron-right.svg"); transform-rotation: toggle.expanded ? 90deg : 0deg; }
+                Label { text: toggle.label; color: Style.primary; font-weight: 600; horizontal-stretch: 1; }
+            }
+            clicked => { self.expanded = !self.expanded; }
+        }
+        if toggle.expanded : Sources { items: root.sources; }
+    }
+    Rule { }
+}
+
+component Composer inherits HorizontalLayout {
+    height: 56px; spacing: 10px;
+    in property <bool> chat;
+    private property <bool> ready: !Ui.busy && Ui.question != "";
+    prompt := TextField {
+        text <=> Ui.question;
+        label: root.chat ? "Ask about your files" : "Search documents";
+        accessible-label: self.label; horizontal-stretch: 1;
+        read-only: Ui.busy;
+        accepted => { if root.ready { Ui.submit(self.text, Ui.limit); } }
+    }
+    VerticalLayout {
+        alignment: center;
+        send := FilledIconButton {
+            height: 48px; width: 48px;
+            icon: root.chat ? @image-url("icons/send-horizontal.svg") : @image-url("icons/search.svg");
+            tooltip: root.chat ? "Send" : "Search contents"; enabled: root.ready;
+            clicked => { if root.ready { Ui.submit(Ui.question, Ui.limit); } }
+        }
+    }
+}
+
+export component Research inherits Rectangle {
+    private property <bool> chat: Ui.page == Page.chat;
+    private property <int> count: Ui.conversation.length;
+    changed count => { if self.chat { scroll-end.start(); } }
+    scroll-end := Timer {
+        running: false; interval: 50ms;
+        triggered => { results.content-y = min(0px, results.visible-height - results.content-height); self.stop(); }
+    }
+    VerticalLayout {
+        x: 0px; y: 0px;
+        spacing: Ui.compact ? 8px : 16px;
+        PageTitle {
+            title: root.chat ? "File chat" : "Content search";
+            if root.chat : IconButton { icon: @image-url("icons/list-restart.svg"); tooltip: "New chat"; clicked => { Ui.act(Action.new-chat); } }
+        }
+        HorizontalLayout {
+            height: 44px; spacing: 4px;
+            Label {
+                text: Ui.scope == "" ? "All indexed files" : Ui.scope; font-weight: 550;
+                font-size: 14px; horizontal-stretch: 1;
+            }
+            if Ui.scope != "" : IconButton { tooltip: "Use all files"; icon: @image-url("icons/x.svg"); clicked => { Ui.act(Action.clear-scope); } }
+            Small { text: root.width < 380px ? "Limit" : "Source limit"; }
+            IconButton { icon: @image-url("icons/minus.svg"); tooltip: "Fewer sources"; enabled: Ui.limit > 1; clicked => { Ui.limit = max(1, Ui.limit - 1); } }
+            Label { text: Ui.limit; width: 24px; horizontal-alignment: center; }
+            IconButton { icon: @image-url("icons/plus.svg"); tooltip: "More sources"; enabled: Ui.limit < 20; clicked => { Ui.limit = min(20, Ui.limit + 1); } }
+        }
+        if !root.chat : Composer { }
+        results := ScrollView {
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.visible-width;
+            content-height: max(self.visible-height, body.preferred-height);
+            body := VerticalLayout {
+                y: 0px; width: results.visible-width; height: self.preferred-height;
+                padding-bottom: 12px; spacing: 12px; alignment: start;
+                if root.chat : VerticalLayout {
+                    spacing: 16px;
+                    for turn in Ui.conversation : ChatTurn { question: turn.question; answer: turn.answer; sources: turn.sources; }
+                }
+                if !root.chat && Ui.last-query != "" : VerticalLayout {
+                    spacing: 8px;
+                    Label { text: Ui.hits.length == 0 ? "No matching passages" : "Results for “" + Ui.last-query + "”"; font-weight: 650; font-size: 18px; }
+                    if Ui.hits.length == 0 : Description { text: "Check that your files are indexed or try a different phrase."; }
+                    Sources { items: Ui.hits; }
+                }
+            }
+            if (root.chat ? root.count == 0 : Ui.last-query == "") : VerticalLayout {
+                width: results.visible-width; height: results.visible-height; alignment: center;
+                padding-left: max(8px, (results.visible-width - 400px) / 2); padding-right: self.padding-left;
+                spacing: 14px;
+                if results.visible-height > 180px : HorizontalLayout {
+                    alignment: center;
+                    Glyph { source: root.chat ? @image-url("icons/messages-square.svg") : @image-url("icons/scan-text.svg"); colorize: Style.primary; side: 48px; }
+                }
+                Label { text: root.chat ? "Ask your files" : "Search by meaning"; font-size: 21px; font-weight: 650; horizontal-alignment: center; }
+                Description {
+                    text: root.chat ? "Ask a question, then open the numbered sources to read the original passages." : "Find related passages in indexed documents and scanned images, even if the words differ.";
+                    horizontal-alignment: center;
+                }
+            }
+        }
+        if root.chat : Composer { chat: true; }
+    }
+}
