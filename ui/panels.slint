@@ -83,7 +83,7 @@ component MovePicker inherits VerticalLayout {
     Description {
         text: (Ui.copying ? "Make independent copies of " : "Move ") + Ui.source-count +
             (Ui.source-count == 1 ? " item. " : " items. ") +
-            (Ui.copying ? "Copies start unindexed. People with access to this folder may see them." :
+            (Ui.copying ? "People with access to this folder may see the copies. On supported servers, indexed files keep a separate search index. Unindexed files stay unindexed." :
                 "Moving can change inherited sharing. Items move one at a time.");
     }
     HorizontalLayout {
@@ -254,6 +254,7 @@ export component Panels inherits Rectangle {
                 if !Ui.busy : IconButton { tooltip: "Close"; icon: @image-url("icons/x.svg"); clicked => { Ui.dismiss(); } }
             }
             view := ScrollView {
+                mouse-drag-pan-enabled: Ui.panel != Panel.preview;
                 horizontal-scrollbar-policy: always-off;
                 content-width: self.visible-width;
                 content-height: stack.preferred-height;

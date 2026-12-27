@@ -1,7 +1,7 @@
 use anyhow::{Result, anyhow, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, TimeDelta};
-use reqwest::{Method, StatusCode, Url};
+use reqwest::{Method, StatusCode, Url, header::HeaderMap};
 use serde::{Deserialize, Serialize};
 
 use super::Client;
@@ -39,6 +39,19 @@ pub(crate) struct Link {
     pub created_at: String,
     pub expires_at: String,
     pub password_required: bool,
+}
+
+pub(crate) struct LinkList {
+    pub links: Vec<Link>,
+    pub creation_enabled: Option<bool>,
+}
+
+fn creation_enabled(headers: &HeaderMap) -> Option<bool> {
+    match headers.get("public-link-creation")?.as_bytes() {
+        b"enabled" => Some(true),
+        b"disabled" => Some(false),
+        _ => None,
+    }
 }
 
 // Only the creation response contains a bearer URL. Never put it in a list row,
@@ -87,8 +100,14 @@ impl CreatedLink {
 }
 
 impl Client {
-    pub(crate) fn links(&mut self, node: &str) -> Result<Vec<Link>> {
-        self.json(self.request(Method::GET, &["nodes", node, "links"]))
+    pub(crate) fn links(&mut self, node: &str) -> Result<LinkList> {
+        let response = self.send(self.request(Method::GET, &["nodes", node, "links"]))?;
+        let creation_enabled = creation_enabled(response.headers());
+        let links = response.json().map_err(|_| anyhow!("Invalid link list"))?;
+        Ok(LinkList {
+            links,
+            creation_enabled,
+        })
     }
 
     pub(crate) fn create_link(
@@ -128,6 +147,18 @@ impl Client {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn owner_list_capability_tracks_server_configuration() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(creation_enabled(&headers), None);
+        headers.insert("public-link-creation", "disabled".parse().unwrap());
+        assert_eq!(creation_enabled(&headers), Some(false));
+        headers.insert("public-link-creation", "enabled".parse().unwrap());
+        assert_eq!(creation_enabled(&headers), Some(true));
+        headers.insert("public-link-creation", "unsupported".parse().unwrap());
+        assert_eq!(creation_enabled(&headers), None);
+    }
 
     #[test]
     fn only_empty_input_omits_password_and_valid_passwords_are_not_trimmed() {

@@ -32,8 +32,8 @@ enum Request {
     },
     Perform(Action, String),
     Batch(Batch, Vec<String>, Option<String>),
-    CreateLink(i32, String),
-    Submit(String, u8),
+    CreateLink(i32, String, LinkCreation),
+    Submit(String, Option<u8>),
 }
 
 struct Display {
@@ -68,7 +68,8 @@ impl Display {
             ui.set_parent_name(Default::default());
             ui.set_nested(false);
             ui.set_dragging(false);
-            ui.set_limit(5);
+            ui.set_limit_enabled(false);
+            ui.set_limit_value(5);
             ui.set_resuming(false);
             ui.set_copying(false);
             ui.set_valid_destination(false);
@@ -82,6 +83,7 @@ impl Display {
             ui.set_link_url(Default::default());
             ui.set_link_rows(ModelRc::default());
             ui.set_links_stale(false);
+            ui.set_link_creation(LinkCreation::Unknown);
             ui.set_source_count(0);
             ui.set_moving(false);
             drive::text::clear_preview(&ui);
@@ -185,8 +187,8 @@ fn worker(rx: mpsc::Receiver<Request>, display: Display) {
                         Request::Batch(operation, ids, target) => {
                             active.batch(&display, operation, ids, target)
                         }
-                        Request::CreateLink(days, password) => {
-                            active.create_link(&display, days, password)
+                        Request::CreateLink(days, password, capability) => {
+                            active.create_link(&display, days, password, capability)
                         }
                         Request::Connect { .. } => unreachable!(),
                     }
@@ -260,7 +262,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let weak = window.as_weak();
     ui.on_clear_preview(move || drive::text::clear_preview(&weak.unwrap().global::<Ui>()));
     let create = send.clone();
-    ui.on_create_link(move |days, password| create(Request::CreateLink(days, password.into())));
+    ui.on_create_link(move |days, password, capability| {
+        create(Request::CreateLink(days, password.into(), capability))
+    });
     let connect = send.clone();
     ui.on_connect(move |server, name, password, register| {
         connect(Request::Connect {
@@ -272,8 +276,19 @@ pub fn run() -> Result<(), slint::PlatformError> {
     });
     let perform = send.clone();
     ui.on_perform(move |action, value| perform(Request::Perform(action, value.into())));
-    ui.on_submit(move |question, limit| {
-        send(Request::Submit(question.into(), limit.clamp(1, 20) as u8))
+    let weak = window.as_weak();
+    ui.on_submit(move |question, enabled, value| {
+        if enabled && !(1..=20).contains(&value) {
+            let app = weak.unwrap();
+            let ui = app.global::<Ui>();
+            ui.set_error(true);
+            ui.set_notice("Choose a limit of 1–20 files or No limit.".into());
+            return;
+        }
+        send(Request::Submit(
+            question.into(),
+            enabled.then_some(value as u8),
+        ))
     });
     let stop = paused.clone();
     ui.on_pause(move || stop.store(true, Ordering::Relaxed));

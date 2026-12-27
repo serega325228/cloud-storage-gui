@@ -33,17 +33,29 @@ component SelectionBar inherits VerticalLayout {
         height: 48px;
         IconButton { tooltip: "Clear selection"; icon: @image-url("icons/x.svg"); clicked => { Ui.mark-ids([]); } }
         Label { text: Ui.marked-count + " selected"; color: Style.primary; font-weight: 650; horizontal-stretch: 1; }
-        if root.narrow : TextButton { text: "Select all"; clicked => { Ui.mark-all(); } }
+        if root.narrow : IconButton {
+            tooltip: "Select all"; icon: @image-url("icons/check.svg");
+            clicked => { Ui.mark-all(); }
+        }
+        if root.narrow : IconButton {
+            tooltip: "Search selected"; enabled: Ui.marked-count <= 100; icon: @image-url("icons/search.svg");
+            clicked => { Ui.batch(Batch.search); }
+        }
+        if root.narrow : IconButton {
+            tooltip: Ui.page == Page.files ? "Move" : "Make a copy";
+            enabled: Ui.page == Page.files ? Ui.can-move : Ui.can-copy;
+            icon: @image-url("icons/folder-input.svg");
+            clicked => { Ui.batch(Ui.page == Page.files ? Batch.move : Batch.copy); }
+        }
         if !root.narrow : SelectionActions { }
     }
-    if root.narrow : SelectionActions { height: 44px; }
 }
 
 component FileRow inherits Rectangle {
     in property <Entry> item;
     in property <bool> wide;
     in property <bool> full;
-    height: root.wide ? 60px : 72px;
+    in property <length> handle-width;
     private property <bool> marked: Ui.marked(root.item.id, Ui.revision);
     background: root.marked ? Style.tint : transparent;
     HorizontalLayout {
@@ -57,13 +69,8 @@ component FileRow inherits Rectangle {
                 }
             }
         }
-        drag := DragArea {
+        Rectangle {
             horizontal-stretch: 1;
-            enabled: !Ui.mobile && root.item.owned && root.item.complete && (!root.marked || Ui.can-move);
-            data: Ui.drag-data(root.item.id, Ui.revision);
-            allow-move: true;
-            drag-image: @image-url("icons/folder-input.svg");
-            changed dragging => { Ui.dragging = self.dragging; }
             open-item := HitArea {
                 label: root.item.name;
                 private property <bool> toggle;
@@ -105,7 +112,7 @@ component FileRow inherits Rectangle {
                         if !root.wide : Small {
                             text: (root.item.folder ? "Folder" : root.item.size) + "  ·  " +
                                 (root.item.index-label == "—" || root.item.index-label == "Not indexed" ? root.item.date :
-                                (root.width < 345px ? "" : root.item.date + "  ·  ") + root.item.index-label);
+                                (root.width - root.handle-width < 370px ? "" : root.item.date + "  ·  ") + root.item.index-label);
                         }
                     }
                     if root.full : Small { text: root.item.date; width: 130px; font-size: 14px; }
@@ -118,11 +125,37 @@ component FileRow inherits Rectangle {
                 }
             }
         }
+        if root.handle-width > 0px : DragArea {
+            width: root.handle-width;
+            enabled: root.item.owned && root.item.complete && (!root.marked || Ui.can-move) && !Ui.sweeping;
+            data: Ui.drag-data(root.item.id, Ui.revision);
+            allow-move: true;
+            drag-image: @image-url("icons/folder-input.svg");
+            changed dragging => { Ui.dragging = self.dragging; }
+            if self.enabled : TouchArea {
+                mouse-cursor: grab;
+                accessible-role: button;
+                accessible-label: "Move " + root.item.name;
+                accessible-action-default => {
+                    if !root.marked { Ui.mark-ids([root.item.id]); }
+                    Ui.batch(Batch.move);
+                }
+                VerticalLayout {
+                    alignment: center; spacing: 3px;
+                    for i in 3 : HorizontalLayout {
+                        alignment: center; spacing: 3px;
+                        for j in 2 : Rectangle {
+                            width: 3px; height: 3px; border-radius: 2px; background: Style.muted;
+                        }
+                    }
+                }
+            }
+        }
         VerticalLayout {
             alignment: center;
             IconButton {
                 width: 48px; height: 48px;
-                tooltip: "Details and actions"; accessible-label: "Actions for " + root.item.name;
+                accessible-label: "Actions for " + root.item.name;
                 icon: @image-url("icons/ellipsis.svg");
                 clicked => { Ui.perform(Action.details, root.item.id); }
             }
@@ -165,13 +198,105 @@ component FileToolbar inherits HorizontalLayout {
     }
 }
 
+// Capture on a stable sibling of the virtualized rows. Only the body and its
+// gutter are covered; checkbox, move grip, menu and scrollbar stay independent.
+component FileList inherits Rectangle {
+    in property <bool> wide;
+    in property <bool> full;
+    private property <length> row-height: root.wide ? 60px : 72px;
+    private property <length> handle-width: !Ui.mobile && Ui.page == Page.files ? 32px : 0px;
+    vertical-stretch: 1;
+    clip: true;
+    list := ListView {
+        mouse-drag-pan-enabled: false;
+        horizontal-scrollbar-policy: always-off;
+        for item in Ui.visible-entries : FileRow {
+            item: item; wide: root.wide; full: root.full;
+            height: root.row-height; handle-width: root.handle-width;
+        }
+    }
+
+    function row-at(y: length) -> int {
+        return floor((y - list.content-y) / root.row-height);
+    }
+    focus := FocusScope { focus-on-tab-navigation: false; }
+    sweep := TouchArea {
+        enabled: !Ui.mobile && !Ui.dragging && !Ui.busy && Ui.panel == Panel.none;
+        x: 48px; width: max(0px, list.visible-width - 96px - root.handle-width);
+        height: list.visible-height;
+        mouse-cursor: pointer;
+        private property <bool> selecting;
+        private property <bool> toggle;
+        private property <bool> range;
+        private property <string> start-id;
+        private property <int> endpoint: -1;
+        function update-range() {
+            if Ui.sweeping && self.selecting {
+                let index = clamp(root.row-at(self.mouse-y), 0, Ui.visible-entries.length - 1);
+                if self.endpoint != index {
+                    self.endpoint = index;
+                    Ui.extend-sweep(Ui.visible-entries[index].id);
+                }
+            }
+        }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.cancel {
+                Ui.end-sweep(false);
+            } else if e.button == PointerEventButton.left {
+                if e.kind == PointerEventKind.down {
+                    let i = root.row-at(self.mouse-y);
+                    if i >= 0 && i < Ui.visible-entries.length {
+                        focus.focus();
+                        self.start-id = Ui.visible-entries[i].id;
+                        self.toggle = e.modifiers.control || e.modifiers.meta;
+                        self.range = e.modifiers.shift;
+                        self.selecting = false;
+                        self.endpoint = -1;
+                        Ui.begin-sweep(self.start-id, self.toggle);
+                    }
+                } else if e.kind == PointerEventKind.up && Ui.sweeping {
+                    self.update-range();
+                    Ui.end-sweep(true);
+                    if !self.selecting && self.has-hover {
+                        Ui.row-pressed(self.start-id, self.toggle, self.range);
+                    }
+                }
+            }
+        }
+        moved => {
+            if Ui.sweeping && self.pressed {
+                if abs(self.mouse-y - self.pressed-y) >= 5px || abs(self.mouse-x - self.pressed-x) >= 5px {
+                    self.selecting = true;
+                }
+                self.update-range();
+            }
+        }
+        changed pressed => { if !self.pressed && Ui.sweeping { Ui.end-sweep(false); } }
+        scroll-event(e) => {
+            list.content-y = clamp(list.content-y + e.delta-y, min(0px, list.visible-height - list.content-height), 0px);
+            self.update-range();
+            return accept;
+        }
+    }
+    Timer {
+        interval: 35ms;
+        running: Ui.sweeping && sweep.selecting && (sweep.mouse-y < 24px || sweep.mouse-y > sweep.height - 24px);
+        triggered => {
+            list.content-y = clamp(list.content-y + (sweep.mouse-y < 24px ? 14px : -14px),
+                min(0px, list.visible-height - list.content-height), 0px);
+            sweep.update-range();
+        }
+    }
+    changed row-height => { sweep.endpoint = -1; sweep.update-range(); }
+}
+
 export component Files inherits Rectangle {
     private property <bool> wide: self.width >= 580px;
     private property <bool> full: self.width >= 740px;
     private property <string> location: Ui.folder-name != "" ? Ui.folder-name :
         Ui.page == Page.files ? "My files" : root.width < 350px ? "Shared" : "Shared with me";
     Timer {
-        running: Ui.indexing && !Ui.busy && !Ui.dragging && Ui.panel == Panel.none && Ui.notice == "";
+        running: Ui.indexing && !Ui.busy && !Ui.dragging && !Ui.sweeping && Ui.panel == Panel.none && Ui.notice == "";
         interval: 4s;
         triggered => { Ui.act(Action.refresh); }
     }
@@ -216,16 +341,11 @@ export component Files inherits Rectangle {
                 if root.full : Small { text: "Created"; font-weight: 600; width: 130px; }
                 if root.wide : Small { text: "Size"; font-weight: 600; width: 86px; }
                 if root.wide : Small { text: "Index status"; font-weight: 600; width: 100px; }
-                if root.wide : Rectangle { width: 40px; }
+                if root.wide : Rectangle { width: !Ui.mobile && Ui.page == Page.files ? 72px : 40px; }
                 if !root.wide : Small { text: Ui.visible-entries.length + (Ui.visible-entries.length == 1 ? " item" : " items"); }
             }
             Rule { }
-            if Ui.visible-entries.length > 0 : ListView {
-                horizontal-scrollbar-policy: always-off;
-                for item in Ui.visible-entries : FileRow {
-                    item: item; wide: root.wide; full: root.full;
-                }
-            }
+            if Ui.visible-entries.length > 0 : FileList { wide: root.wide; full: root.full; }
             if Ui.visible-entries.length == 0 : Rectangle {
                 vertical-stretch: 1; clip: true;
                 VerticalLayout {

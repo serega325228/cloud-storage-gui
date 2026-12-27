@@ -71,7 +71,7 @@ export component CopyJobs inherits VerticalLayout {
         text: "No recent copies. Choose Make a copy on an item in Shared with me.";
     }
     if Ui.copy-jobs.length > 0 : Description {
-        text: "New copies aren’t indexed. Open Details on a copied file to index it for search and chat.";
+        text: "Check each copy’s index status in Details. If indexing failed, retry it there without copying the file again.";
         font-size: 14px;
     }
     for job in Ui.copy-jobs : CopyItem { job: job; }

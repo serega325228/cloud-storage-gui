@@ -79,12 +79,23 @@ fn server_url(address: &str) -> Result<Url> {
     Ok(url)
 }
 
+#[derive(Debug)]
+struct ConnectionFailed;
+
+impl std::fmt::Display for ConnectionFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Could not connect. Check the server address and network connection")
+    }
+}
+
+impl std::error::Error for ConnectionFailed {}
+
 fn transmit(request: RequestBuilder) -> Result<Response> {
     request.send().map_err(|error| {
         if error.is_timeout() {
             anyhow!("The server took too long to respond")
         } else if error.is_connect() {
-            anyhow!("Could not connect. Check the server address and network connection")
+            ConnectionFailed.into()
         } else {
             error.without_url().into()
         }
@@ -92,22 +103,40 @@ fn transmit(request: RequestBuilder) -> Result<Response> {
 }
 
 #[derive(Debug)]
-struct HttpFailure(StatusCode, String);
+struct HttpFailure {
+    status: StatusCode,
+    message: String,
+    code: Option<String>,
+}
+
+impl HttpFailure {
+    fn read(status: StatusCode, body: impl Read) -> Self {
+        #[derive(Default, Deserialize)]
+        struct Failure {
+            error: Option<String>,
+            code: Option<String>,
+        }
+        let body = BufReader::new(body.take(4096));
+        let failure = serde_json::from_reader::<_, Failure>(body).unwrap_or_default();
+        Self {
+            status,
+            message: failure
+                .error
+                .unwrap_or_else(|| format!("Server returned {status}")),
+            code: failure.code,
+        }
+    }
+}
 
 impl std::fmt::Display for HttpFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.1)
+        f.write_str(&self.message)
     }
 }
 
 impl std::error::Error for HttpFailure {}
 
 fn checked(response: Response) -> Result<Response> {
-    #[derive(Deserialize)]
-    struct Failure {
-        error: String,
-    }
-
     let status = response.status();
     if status.is_success() {
         return Ok(response);
@@ -115,12 +144,7 @@ fn checked(response: Response) -> Result<Response> {
     if status.is_redirection() {
         bail!("The server redirected the request. Enter the final server address instead");
     }
-    let body = BufReader::new(response.take(4096));
-    let message = serde_json::from_reader::<_, Failure>(body).map_or_else(
-        |_| format!("Server returned {status}"),
-        |failure| failure.error,
-    );
-    Err(HttpFailure(status, message).into())
+    Err(HttpFailure::read(status, response).into())
 }
 
 fn decode<T: DeserializeOwned>(response: Response) -> Result<T> {
@@ -131,7 +155,17 @@ fn decode<T: DeserializeOwned>(response: Response) -> Result<T> {
 
 impl Client {
     pub(crate) fn status(error: &anyhow::Error) -> Option<StatusCode> {
-        error.downcast_ref::<HttpFailure>().map(|failure| failure.0)
+        error
+            .downcast_ref::<HttpFailure>()
+            .map(|failure| failure.status)
+    }
+
+    pub(crate) fn connection_failed(error: &anyhow::Error) -> bool {
+        error.is::<ConnectionFailed>()
+    }
+
+    pub(crate) fn code(error: &anyhow::Error) -> Option<&str> {
+        error.downcast_ref::<HttpFailure>()?.code.as_deref()
     }
 
     pub fn new(base: &str) -> Result<Self> {
@@ -273,6 +307,20 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserves_optional_error_code_separately_from_message() {
+        let body = br#"{"code":"public_links_disabled","error":"Disabled"}"#;
+        let error = anyhow::Error::new(HttpFailure::read(StatusCode::FORBIDDEN, &body[..]));
+        assert_eq!(Client::status(&error), Some(StatusCode::FORBIDDEN));
+        assert_eq!(Client::code(&error), Some("public_links_disabled"));
+        assert_eq!(error.to_string(), "Disabled");
+
+        let legacy = br#"{"error":"Not found"}"#;
+        let error = anyhow::Error::new(HttpFailure::read(StatusCode::NOT_FOUND, &legacy[..]));
+        assert_eq!(Client::code(&error), None);
+        assert_eq!(error.to_string(), "Not found");
+    }
 
     #[test]
     fn cleartext_requires_an_unambiguous_local_destination() {

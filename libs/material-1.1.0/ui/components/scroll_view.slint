@@ -108,6 +108,7 @@ export component ScrollBar {
 
 export component ScrollView {
     in property <bool> enabled: true;
+    in property <bool> mouse-drag-pan-enabled <=> flickable.mouse-drag-pan-enabled;
     out property <length> visible_width <=> flickable.width;
     out property <length> visible_height <=> flickable.height;
     in_out property <length> content_width <=> flickable.content_width;

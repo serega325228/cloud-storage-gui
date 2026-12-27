@@ -242,6 +242,11 @@ impl Drive {
             }
             Action::Account => self.sessions(display),
             Action::Refresh => self.refresh(display),
+            Action::LoadMore => self.load_more(display),
+            Action::ResetSearch => {
+                self.invalidate_search(display);
+                Ok(())
+            }
             Action::Up => self.listing(display, self.page, self.path.up()),
             Action::Details | Action::Open => {
                 let node = self.api.details(&value)?;

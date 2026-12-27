@@ -1,5 +1,5 @@
 import { SecondaryTabBar, RadioButton, TextField, FilledButton, OutlineButton, TextButton, IconButton } from "@material";
-import { Ui, Action, Panel } from "state.slint";
+import { Ui, Action, Panel, LinkCreation } from "state.slint";
 import { Style, Rule, Label, Description } from "common.slint";
 
 export component SharingTabs inherits SecondaryTabBar {
@@ -50,7 +50,7 @@ component LinkForm inherits VerticalLayout {
     }
     FilledButton {
         height: 46px; text: "Create link"; enabled: !Ui.busy;
-        clicked => { Ui.create-link(root.expiry, secret.text); }
+        clicked => { Ui.create-link(root.expiry, secret.text, Ui.link-creation); }
     }
 }
 
@@ -100,7 +100,9 @@ component ActiveLinks inherits VerticalLayout {
     }
     Description {
         font-size: 14px;
-        text: Ui.link-rows.length == 0 ? "No active links." : "Lost a link? Revoke it and create a replacement.";
+        text: Ui.link-rows.length == 0 ? "No active links."
+            : Ui.link-creation == LinkCreation.disabled ? "You can still revoke existing links."
+            : "Lost a link? Revoke it and create a replacement.";
     }
     for link in Ui.link-rows : VerticalLayout {
         spacing: 4px;
@@ -141,7 +143,10 @@ export component Links inherits VerticalLayout {
     if Ui.link-url != "" : Receipt { }
     if Ui.link-url == "" && !Ui.links-stale : VerticalLayout {
         spacing: 16px;
-        LinkForm { }
+        if Ui.link-creation == LinkCreation.disabled : Description {
+            text: "Public links are disabled on this server. Ask the administrator to configure the HTTPS download address.";
+        }
+        if Ui.link-creation != LinkCreation.disabled : LinkForm { }
         Rule { }
         ActiveLinks { }
     }

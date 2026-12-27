@@ -1,79 +1,98 @@
-import { ScrollView, FilledIconButton, IconButton, TextField, TextButton } from "@material";
-import { Ui, Action, Page, Citation } from "state.slint";
+import { ScrollView, ListView, FilledIconButton, IconButton, TextField, TextButton } from "@material";
+import { Ui, Action, Page, FileMatches, Exchange } from "state.slint";
 import { SelectableText } from "text.slint";
 import { PageTitle, Label, Small, Description, HitArea, Glyph, Style, Rule } from "common.slint";
 
-component SearchResults inherits VerticalLayout {
-    spacing: 8px;
-    Label {
-        text: Ui.search-results.length == 0 ? "No matching passages" : "Results for “" + Ui.last-query + "”";
-        font-weight: 650; font-size: 18px;
-    }
-    if Ui.search-results.length == 0 : Description { text: "Check that your files are indexed or try a different phrase."; }
-    for file in Ui.search-results : VerticalLayout {
-        spacing: 12px;
+component SourceGroup inherits Rectangle {
+    in property <FileMatches> file;
+    height: body.preferred-height;
+    body := VerticalLayout {
+        spacing: 8px; padding-top: 4px;
         HitArea {
-            height: 44px; label: file.name;
+            height: 44px;
+            label: root.file.name + (root.file.identifier == "" ? "" : " · " + root.file.identifier);
             HorizontalLayout {
                 spacing: 8px;
                 Glyph { side: 20px; source: @image-url("icons/file-text.svg"); colorize: Style.primary; }
-                Label { text: file.name; color: Style.primary; font-weight: 650; horizontal-stretch: 1; }
+                Label { text: root.file.name; color: Style.primary; font-weight: 650; horizontal-stretch: 1; }
+                if root.file.identifier != "" : Small { text: root.file.identifier; }
                 Glyph { side: 18px; source: @image-url("icons/chevron-right.svg"); }
             }
-            clicked => { Ui.perform(Action.details, file.id); }
+            clicked => { Ui.perform(Action.details, root.file.id); }
         }
-        for passage in file.passages : HorizontalLayout {
-            spacing: 8px;
+        for passage in root.file.passages : HorizontalLayout {
+            spacing: 10px;
             Label {
                 text: "[" + passage.rank + "]"; color: Style.primary;
-                font-size: 14px; font-weight: 600; vertical-alignment: top; width: 26px;
+                font-size: 14px; font-weight: 600; vertical-alignment: top;
+                width: max(24px, self.preferred-width);
             }
-            VerticalLayout {
-                spacing: 4px; horizontal-stretch: 1;
-                Description { text: passage.excerpt; color: Style.ink; font-size: 14px; }
-                Small { text: "Score " + passage.score; }
+            SelectableText {
+                horizontal-stretch: 1; text: passage.excerpt; font-size: 14px;
+                score: passage.score; copy-label: "Copy passage";
             }
         }
         Rule { }
     }
 }
 
-component Sources inherits VerticalLayout {
-    in property <[Citation]> items;
-    for hit[i] in root.items : VerticalLayout {
-        spacing: 4px; padding-bottom: 14px;
-        HitArea {
-            height: 44px; label: hit.name;
-            HorizontalLayout {
-                spacing: 8px;
-                Label { text: "[" + (i + 1) + "]  " + hit.name; font-weight: 600; color: Style.primary; horizontal-stretch: 1; }
-                Small { text: "Score " + hit.score; }
-                Glyph { side: 18px; source: @image-url("icons/chevron-right.svg"); }
+component SearchResults inherits VerticalLayout {
+    spacing: 4px;
+    if Ui.restart-search : VerticalLayout {
+        alignment: center; spacing: 8px;
+        Description { text: "Results changed or expired. Search again to see the latest matches."; }
+        TextButton {
+            text: "Search again"; enabled: !Ui.busy;
+            clicked => {
+                Ui.search-query = Ui.last-query;
+                Ui.submit(Ui.last-query, Ui.limit-enabled, Ui.limit-value);
             }
-            clicked => { Ui.perform(Action.details, hit.id); }
         }
-        SelectableText { text: hit.excerpt; font-size: 14px; color: Style.muted; }
+    }
+    if !Ui.restart-search : HorizontalLayout {
+        height: 40px; spacing: 8px;
+        Label {
+            text: Ui.search-results.length == 0 ? "No matching passages" : "Results for “" + Ui.last-query + "”";
+            font-weight: 650; font-size: 17px; horizontal-stretch: 1;
+        }
+        if Ui.search-results.length > 0 : Small {
+            text: Ui.search-results.length + (Ui.search-results.length == 1 ? " file" : " files") + (Ui.has-more ? " loaded" : "");
+        }
+    }
+    if !Ui.restart-search && Ui.search-results.length == 0 : VerticalLayout {
+        alignment: start; vertical-stretch: 1;
+        Description { text: "Check that your files are indexed or try a different phrase."; }
+    }
+    if Ui.search-results.length > 0 : ListView {
+        mouse-drag-pan-enabled: false;
+        horizontal-scrollbar-policy: always-off;
+        for file in Ui.search-results : SourceGroup { file: file; }
+    }
+    if Ui.has-more : TextButton {
+        height: 44px; text: "Load more"; enabled: !Ui.busy;
+        clicked => { Ui.act(Action.load-more); }
     }
 }
 
 component ChatTurn inherits VerticalLayout {
-    in property <string> question;
-    in property <string> answer;
-    in property <[Citation]> sources;
+    in property <Exchange> turn;
     spacing: 12px; padding-top: 8px;
     Rectangle {
         background: Style.tint; border-radius: 12px;
         height: prompt.preferred-height;
         prompt := HorizontalLayout {
             padding: 14px; padding-bottom: 4px;
-            SelectableText { text: root.question; font-weight: 600; message: true; }
+            SelectableText { text: root.turn.question; font-weight: 600; copy-label: "Copy message"; }
         }
     }
-    SelectableText { text: root.answer; font-size: 16px; message: true; }
-    if root.sources.length > 0 : VerticalLayout {
+    SelectableText { text: root.turn.answer; font-size: 16px; copy-label: "Copy message"; }
+    if root.turn.context-limited : Description {
+        font-size: 14px; text: "Only the highest-ranked passages that fit were used. Try a narrower question or choose one file.";
+    }
+    if root.turn.sources.length > 0 : VerticalLayout {
         toggle := HitArea {
             in-out property <bool> expanded;
-            height: 44px; label: (self.expanded ? "Hide sources" : "Show sources") + " (" + root.sources.length + ")";
+            height: 44px; label: (self.expanded ? "Hide sources" : "Show sources") + " (" + root.turn.sources.length + ")";
             HorizontalLayout {
                 spacing: 8px;
                 Glyph { side: 18px; source: @image-url("icons/chevron-right.svg"); transform-rotation: toggle.expanded ? 90deg : 0deg; }
@@ -81,7 +100,9 @@ component ChatTurn inherits VerticalLayout {
             }
             clicked => { self.expanded = !self.expanded; }
         }
-        if toggle.expanded : Sources { items: root.sources; }
+        if toggle.expanded : VerticalLayout {
+            for file in root.turn.sources : SourceGroup { file: file; }
+        }
     }
     Rule { }
 }
@@ -91,93 +112,105 @@ component Composer inherits HorizontalLayout {
     in property <bool> chat;
     in-out property <string> draft;
     private property <bool> ready: !Ui.busy && root.draft != "";
-    prompt := TextField {
+    function submit() { if root.ready { Ui.submit(root.draft, Ui.limit-enabled, Ui.limit-value); } }
+    TextField {
         text <=> root.draft;
         label: root.chat ? "Ask about your files" : "Search documents";
         accessible-label: self.label; horizontal-stretch: 1;
         read-only: Ui.busy;
-        accepted => { if root.ready { Ui.submit(self.text, Ui.limit); } }
+        accepted => { root.submit(); }
     }
     VerticalLayout {
         alignment: center;
-        send := FilledIconButton {
+        FilledIconButton {
             height: 48px; width: 48px;
             icon: root.chat ? @image-url("icons/send-horizontal.svg") : @image-url("icons/search.svg");
             tooltip: root.chat ? "Send" : "Search contents"; enabled: root.ready;
-            clicked => { if root.ready { Ui.submit(root.draft, Ui.limit); } }
+            clicked => { root.submit(); }
         }
+    }
+}
+
+component LimitControl inherits HorizontalLayout {
+    height: 44px; spacing: 4px;
+    Small { text: "Source limit:"; horizontal-stretch: 1; }
+    if !Ui.limit-enabled : Label { text: "No limit"; font-size: 14px; }
+    if !Ui.limit-enabled : TextButton { text: "Set limit"; enabled: !Ui.busy; clicked => { Ui.set-limit(true, 5); } }
+    if Ui.limit-enabled : HorizontalLayout {
+        IconButton {
+            width: 40px; icon: @image-url("icons/minus.svg"); tooltip: "Fewer sources";
+            enabled: !Ui.busy && Ui.limit-value > 1; clicked => { Ui.set-limit(true, Ui.limit-value - 1); }
+        }
+        Label { text: Ui.limit-value + (Ui.limit-value == 1 ? " file" : " files"); font-size: 14px; width: 48px; horizontal-alignment: center; }
+        IconButton {
+            width: 40px; icon: @image-url("icons/plus.svg"); tooltip: "More sources";
+            enabled: !Ui.busy && Ui.limit-value < 20; clicked => { Ui.set-limit(true, Ui.limit-value + 1); }
+        }
+        HitArea {
+            width: 70px; label: "No limit"; enabled: !Ui.busy;
+            Label { text: parent.label; color: Style.primary; horizontal-alignment: center; font-weight: 600; font-size: 14px; }
+            clicked => { Ui.set-limit(false, 5); }
+        }
+    }
+}
+
+component Conversation inherits ScrollView {
+    mouse-drag-pan-enabled: false;
+    private property <int> count: Ui.conversation.length;
+    changed count => { scroll-end.start(); }
+    init => { scroll-end.start(); }
+    scroll-end := Timer {
+        running: false; interval: 50ms;
+        triggered => { root.content-y = min(0px, root.visible-height - root.content-height); self.stop(); }
+    }
+    horizontal-scrollbar-policy: always-off;
+    content-width: self.visible-width;
+    content-height: max(self.visible-height, body.preferred-height);
+    body := VerticalLayout {
+        y: 0px; width: root.visible-width; height: self.preferred-height;
+        padding-bottom: 12px; spacing: 16px; alignment: start;
+        for turn in Ui.conversation : ChatTurn { turn: turn; }
     }
 }
 
 export component Research inherits Rectangle {
     private property <bool> chat: Ui.page == Page.chat;
-    private property <int> count: Ui.conversation.length;
-    changed count => { if self.chat { scroll-end.start(); } }
-    scroll-end := Timer {
-        running: false; interval: 50ms;
-        triggered => { results.content-y = min(0px, results.visible-height - results.content-height); self.stop(); }
-    }
+    private property <bool> narrow: self.width < 630px;
     VerticalLayout {
         x: 0px; y: 0px;
-        spacing: Ui.compact ? 8px : 16px;
+        spacing: Ui.compact ? 6px : 12px;
         PageTitle {
             title: root.chat ? "File chat" : "Content search";
             if root.chat : IconButton { icon: @image-url("icons/list-restart.svg"); tooltip: "New chat"; clicked => { Ui.act(Action.new-chat); } }
         }
-        if !root.chat : HorizontalLayout {
-            height: 44px; spacing: 6px;
-            Label {
-                text: Ui.search-scope == "" ? "All indexed files" : Ui.search-scope;
-                font-weight: 600; font-size: 14px; horizontal-stretch: 1;
-            }
-            HitArea {
-                width: 134px; label: "Choose locations"; enabled: !Ui.busy;
-                Label { text: parent.label; font-size: 14px; color: Style.primary; font-weight: 600; }
-                clicked => { Ui.act(Action.choose-scope); }
-            }
-        }
         HorizontalLayout {
             height: 44px; spacing: 4px;
-            if root.chat : Label {
-                text: Ui.scope == "" ? "All indexed files" : Ui.scope; font-weight: 550;
-                font-size: 14px; horizontal-stretch: 1;
+            Label {
+                text: root.chat ? (Ui.scope == "" ? "All indexed files" : Ui.scope) : (Ui.search-scope == "" ? "All indexed files" : Ui.search-scope);
+                font-weight: 600; font-size: 14px; horizontal-stretch: 1;
             }
-            if root.chat && Ui.scope != "" : IconButton { tooltip: "Use all files"; icon: @image-url("icons/x.svg"); clicked => { Ui.act(Action.clear-scope); } }
-            if !root.chat && Ui.search-scope != "" : HitArea {
-                width: 120px; label: "All indexed files"; enabled: !Ui.busy;
-                Label { text: parent.label; font-size: 14px; color: Style.primary; font-weight: 600; }
+            if (root.chat ? Ui.scope : Ui.search-scope) != "" : IconButton {
+                tooltip: root.chat ? "Use all files" : "All indexed files"; icon: @image-url("icons/x.svg");
                 clicked => { Ui.act(Action.clear-scope); }
             }
-            if !root.chat : Rectangle { horizontal-stretch: 1; }
-            Small { text: root.width < 380px ? "Limit" : "Source limit"; }
-            IconButton { icon: @image-url("icons/minus.svg"); tooltip: "Fewer sources"; enabled: Ui.limit > 1; clicked => { Ui.limit = max(1, Ui.limit - 1); } }
-            Label { text: Ui.limit; width: 24px; horizontal-alignment: center; }
-            IconButton { icon: @image-url("icons/plus.svg"); tooltip: "More sources"; enabled: Ui.limit < 20; clicked => { Ui.limit = min(20, Ui.limit + 1); } }
+            if !root.chat : TextButton { text: "Choose locations"; enabled: !Ui.busy; clicked => { Ui.act(Action.choose-scope); } }
+            if !root.narrow : LimitControl { width: Ui.limit-enabled ? 308px : 250px; }
         }
+        if root.narrow : LimitControl { }
         if !root.chat : Composer { draft <=> Ui.search-query; }
-        results := ScrollView {
-            horizontal-scrollbar-policy: always-off;
-            content-width: self.visible-width;
-            content-height: max(self.visible-height, body.preferred-height);
-            body := VerticalLayout {
-                y: 0px; width: results.visible-width; height: self.preferred-height;
-                padding-bottom: 12px; spacing: 12px; alignment: start;
-                if root.chat : VerticalLayout {
-                    spacing: 16px;
-                    for turn in Ui.conversation : ChatTurn { question: turn.question; answer: turn.answer; sources: turn.sources; }
-                }
-                if !root.chat && Ui.last-query != "" : SearchResults { }
-            }
-            if (root.chat ? root.count == 0 : Ui.last-query == "") : VerticalLayout {
-                width: results.visible-width; height: results.visible-height; alignment: center;
-                padding-left: max(8px, (results.visible-width - 400px) / 2); padding-right: self.padding-left;
-                spacing: 14px;
-                if results.visible-height > 180px : HorizontalLayout {
+        if root.chat && Ui.conversation.length > 0 : Conversation { }
+        if !root.chat && Ui.last-query != "" : SearchResults { }
+        if (root.chat ? Ui.conversation.length == 0 : Ui.last-query == "") : Rectangle {
+            min-height: 0px; preferred-height: 0px; vertical-stretch: 1; clip: true;
+            VerticalLayout {
+                alignment: center; spacing: 14px;
+                padding-left: max(8px, (root.width - 400px) / 2); padding-right: self.padding-left;
+                if root.height > 420px : HorizontalLayout {
                     alignment: center;
                     Glyph { source: root.chat ? @image-url("icons/messages-square.svg") : @image-url("icons/scan-text.svg"); colorize: Style.primary; side: 48px; }
                 }
                 Label { text: root.chat ? "Ask your files" : "Search by meaning"; font-size: 21px; font-weight: 650; horizontal-alignment: center; }
-                Description {
+                if root.height > 340px : Description {
                     text: root.chat ? "Ask a question, then open the numbered sources to read the original passages." : "Find related passages in indexed documents and scanned images, even if the words differ.";
                     horizontal-alignment: center;
                 }

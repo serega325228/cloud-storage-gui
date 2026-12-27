@@ -10,7 +10,7 @@ export enum Action {
     discard, revoke, logout, health, preview, copy-text, share-url,
     choose-scope, scope-files, scope-shared, scope-open, scope-up, scope-home,
     scope-toggle, scope-remove, scope-apply, scope-cancel,
-    copy, refresh-copies, cancel-copy, retry-copy, show-copy, links, revoke-link
+    copy, refresh-copies, cancel-copy, retry-copy, show-copy, links, revoke-link, load-more, reset-search
 }
 
 export struct Entry {
@@ -20,6 +20,7 @@ export struct Entry {
     can-index: bool, offset: string, can-preview: bool,
 }
 export enum Batch { move, search, copy }
+export enum LinkCreation { unknown, enabled, disabled }
 export struct TextRange { start: int, end: int }
 export struct CopyRow {
     id: string, title: string, count: string, detail: string, progress: float,
@@ -29,10 +30,9 @@ export struct LinkRow { id: string, created: string, expires: string, password-r
 export struct Location { id: string, name: string, detail: string, folder: bool, marked: bool }
 export struct Person { id: string, name: string }
 export struct SessionRow { id: string, current: bool, created: string, expires: string }
-export struct Passage { rank: int, excerpt: string, score: string }
-export struct FileMatches { id: string, name: string, passages: [Passage] }
-export struct Citation { id: string, name: string, excerpt: string, score: string }
-export struct Exchange { question: string, answer: string, sources: [Citation] }
+export struct Passage { rank: string, excerpt: string, score: string }
+export struct FileMatches { id: string, name: string, identifier: string, passages: [Passage] }
+export struct Exchange { question: string, answer: string, sources: [FileMatches], context-limited: bool }
 
 export global Ui {
     in property <bool> mobile;
@@ -68,6 +68,7 @@ export global Ui {
     in-out property <[LinkRow]> link-rows;
     in-out property <string> link-url;
     in-out property <bool> links-stale;
+    in-out property <LinkCreation> link-creation;
     in-out property <string> search-query;
     in property <string> search-scope;
     in property <string> scope-path;
@@ -90,22 +91,36 @@ export global Ui {
     in property <[FileMatches]> search-results;
     in property <string> last-query;
     in-out property <string> question;
-    in-out property <int> limit: 5;
+    in-out property <bool> limit-enabled;
+    in-out property <int> limit-value: 5;
+    in property <bool> has-more;
+    in property <bool> restart-search;
     in property <[Exchange]> conversation;
     in-out property <bool> compact;
     in-out property <int> tab;
 
     callback connect(string, string, string, bool);
     callback perform(Action, string);
-    callback submit(string, int);
+    callback submit(string, bool, int);
+    public function set-limit(enabled: bool, value: int) {
+        if !self.busy {
+            self.limit-enabled = enabled;
+            self.limit-value = value;
+            if self.last-query != "" || self.restart-search { self.act(Action.reset-search); }
+        }
+    }
     callback find(string);
     callback pause();
     changed filter => { self.find(self.filter); }
-    callback create-link(int, string);
+    callback create-link(int, string, LinkCreation);
     callback clear-preview();
     callback word-at(string, int) -> TextRange;
     callback selected-text(string, int, int) -> string;
     in-out property <bool> dragging;
+    in property <bool> sweeping;
+    callback begin-sweep(string, bool);
+    callback extend-sweep(string);
+    callback end-sweep(bool);
     callback row-pressed(string, bool, bool);
     callback mark-ids([string]);
     callback mark-all();
@@ -120,6 +135,7 @@ export global Ui {
             self.link-url = "";
             self.link-rows = [];
             self.links-stale = false;
+            self.link-creation = LinkCreation.unknown;
         }
     }
 

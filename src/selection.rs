@@ -8,9 +8,75 @@ use crate::{Action, App, Batch, Entry, Page, Panel, Request, Ui};
 struct Selection {
     ids: HashSet<SharedString>,
     anchor: Option<SharedString>,
+    sweep: Option<Sweep>,
+}
+
+struct Sweep {
+    start: SharedString,
+    additive: bool,
+    saved: Option<HashSet<SharedString>>,
+    end: Option<SharedString>,
+}
+
+fn range_indices(
+    rows: &ModelRc<Entry>,
+    start: &SharedString,
+    end: &SharedString,
+) -> Option<std::ops::RangeInclusive<usize>> {
+    let a = rows.iter().position(|row| row.id == *start)?;
+    let b = rows.iter().position(|row| row.id == *end)?;
+    Some(a.min(b)..=a.max(b))
 }
 
 impl Selection {
+    fn begin(&mut self, start: SharedString, additive: bool) {
+        self.finish(false);
+        self.sweep = Some(Sweep {
+            start,
+            additive,
+            saved: None,
+            end: None,
+        });
+    }
+
+    fn extend(&mut self, rows: &ModelRc<Entry>, end: SharedString) -> bool {
+        let Some(sweep) = &mut self.sweep else {
+            return false;
+        };
+        if sweep.end.as_ref() == Some(&end) {
+            return false;
+        }
+        let Some(range) = range_indices(rows, &sweep.start, &end) else {
+            return false;
+        };
+        // Leave the previous Shift anchor intact until release.
+        let saved = sweep
+            .saved
+            .get_or_insert_with(|| std::mem::take(&mut self.ids));
+        if sweep.additive {
+            self.ids.clone_from(saved);
+        } else {
+            self.ids.clear();
+        }
+        self.ids
+            .extend(range.filter_map(|i| rows.row_data(i).map(|row| row.id)));
+        sweep.end = Some(end);
+        true
+    }
+
+    fn finish(&mut self, commit: bool) -> bool {
+        if let Some(sweep) = self.sweep.take()
+            && let Some(saved) = sweep.saved
+        {
+            if commit {
+                self.anchor = Some(sweep.start);
+            } else {
+                self.ids = saved;
+                return true;
+            }
+        }
+        false
+    }
     fn click(
         &mut self,
         rows: &ModelRc<Entry>,
@@ -18,21 +84,16 @@ impl Selection {
         toggle: bool,
         range: bool,
     ) -> bool {
-        if range && let Some(anchor) = &self.anchor {
-            let start = rows.iter().position(|row| row.id == *anchor);
-            let end = rows.iter().position(|row| row.id == id);
-            if let (Some(a), Some(b)) = (start, end) {
-                if !toggle {
-                    self.ids.clear();
-                }
-                self.ids.extend(
-                    rows.iter()
-                        .skip(a.min(b))
-                        .take(a.abs_diff(b) + 1)
-                        .map(|row| row.id),
-                );
-                return true;
+        if range
+            && let Some(anchor) = &self.anchor
+            && let Some(indices) = range_indices(rows, anchor, &id)
+        {
+            if !toggle {
+                self.ids.clear();
             }
+            self.ids
+                .extend(indices.filter_map(|i| rows.row_data(i).map(|row| row.id)));
+            return true;
         }
         if !toggle && !range && self.ids.is_empty() {
             return false;
@@ -56,7 +117,9 @@ impl Selection {
             }
         }
         self.ids = present;
-        self.anchor = self.anchor.take().filter(|id| self.ids.contains(id));
+        if self.sweep.is_none() {
+            self.anchor = self.anchor.take().filter(|id| self.ids.contains(id));
+        }
         (
             owned && !self.ids.is_empty(),
             shared && (1..=100).contains(&self.ids.len()),
@@ -115,14 +178,48 @@ pub(super) fn bind(window: &App, send: impl Fn(Request) + 'static) {
         } else {
             ModelRc::new(rows.filter(move |row| row.name.to_lowercase().contains(&term)))
         });
-        state.borrow_mut().publish(&ui);
+        let mut state = state.borrow_mut();
+        state.finish(false);
+        ui.set_sweeping(false);
+        state.publish(&ui);
+    });
+    let weak = window.as_weak();
+    let state = selection.clone();
+    ui.on_begin_sweep(move |id, additive| {
+        let app = weak.unwrap();
+        let ui = app.global::<Ui>();
+        if !ui.get_busy() && !ui.get_dragging() && ui.get_panel() == Panel::None {
+            state.borrow_mut().begin(id, additive);
+            ui.set_sweeping(true);
+        }
+    });
+    let weak = window.as_weak();
+    let state = selection.clone();
+    ui.on_extend_sweep(move |end| {
+        let app = weak.unwrap();
+        let ui = app.global::<Ui>();
+        let mut state = state.borrow_mut();
+        if state.extend(&ui.get_visible_entries(), end) {
+            state.publish(&ui);
+        }
+    });
+    let weak = window.as_weak();
+    let state = selection.clone();
+    ui.on_end_sweep(move |commit| {
+        let app = weak.unwrap();
+        let ui = app.global::<Ui>();
+        let mut state = state.borrow_mut();
+        if state.finish(commit) {
+            state.publish(&ui);
+        }
+        ui.set_sweeping(false);
     });
     let weak = window.as_weak();
     let state = selection.clone();
     ui.on_row_pressed(move |id, toggle, range| {
         let app = weak.unwrap();
         let ui = app.global::<Ui>();
-        if ui.get_busy() {
+        if ui.get_busy() || ui.get_sweeping() {
             return;
         }
         let mut state = state.borrow_mut();
@@ -137,6 +234,8 @@ pub(super) fn bind(window: &App, send: impl Fn(Request) + 'static) {
     ui.on_mark_ids(move |ids| {
         let app = weak.unwrap();
         let mut state = state.borrow_mut();
+        state.sweep = None;
+        app.global::<Ui>().set_sweeping(false);
         state.ids = ids.iter().collect();
         state.anchor = ids.row_data(0);
         state.publish(&app.global::<Ui>());
@@ -147,6 +246,8 @@ pub(super) fn bind(window: &App, send: impl Fn(Request) + 'static) {
         let app = weak.unwrap();
         let ui = app.global::<Ui>();
         let mut state = state.borrow_mut();
+        state.sweep = None;
+        ui.set_sweeping(false);
         state.ids = ui.get_visible_entries().iter().map(|row| row.id).collect();
         state.anchor = ui.get_visible_entries().row_data(0).map(|row| row.id);
         state.publish(&ui);
@@ -221,6 +322,58 @@ mod tests {
         assert_eq!(s.snapshot(&filtered), ["c", "z", "b"]);
         s.reconcile(&rows(&[]));
         assert!(s.anchor.is_none() && s.ids.is_empty());
+    }
+
+    #[test]
+    fn sweep_reverses_across_anchor_and_commits_new_shift_origin() {
+        let list = rows(&["z", "b", "a", "c", "partial"]);
+        let mut s = Selection::default();
+        s.click(&list, "z".into(), true, false);
+        s.begin("a".into(), false);
+        assert!(s.extend(&list, "partial".into()));
+        assert_eq!(s.snapshot(&list), ["a", "c", "partial"]);
+        assert_eq!(s.reconcile(&list), (false, false));
+        assert!(!s.extend(&list, "partial".into()));
+        s.extend(&list, "b".into());
+        assert_eq!(s.snapshot(&list), ["b", "a"]);
+        assert_eq!(s.reconcile(&list), (true, false));
+        s.finish(true);
+        s.click(&list, "c".into(), false, true);
+        assert_eq!(s.snapshot(&list), ["a", "c"]);
+    }
+
+    #[test]
+    fn additive_sweep_preserves_overlapping_and_disjoint_marks_on_reversal() {
+        let list = rows(&["a", "b", "c", "d", "e"]);
+        let mut s = Selection::default();
+        for id in ["a", "e"] {
+            s.click(&list, id.into(), true, false);
+        }
+        s.begin("c".into(), true);
+        s.extend(&list, "a".into());
+        assert_eq!(s.snapshot(&list), ["a", "b", "c", "e"]);
+        s.extend(&list, "c".into());
+        s.finish(true);
+        assert_eq!(s.snapshot(&list), ["a", "c", "e"]);
+    }
+
+    #[test]
+    fn cancelled_sweep_restores_shift_anchor_and_reconciles_refresh() {
+        let list = rows(&["z", "b", "a", "c"]);
+        let mut s = Selection::default();
+        for id in ["z", "b"] {
+            s.click(&list, id.into(), true, false);
+        }
+        s.begin("a".into(), false);
+        s.extend(&list, "c".into());
+        s.reconcile(&list);
+        assert!(s.finish(false));
+        let filtered = rows(&["b", "a", "c"]);
+        s.reconcile(&filtered);
+        assert_eq!(s.snapshot(&list), ["b"]);
+        assert!(!s.extend(&filtered, "c".into()));
+        s.click(&filtered, "c".into(), false, true);
+        assert_eq!(s.snapshot(&filtered), ["b", "a", "c"]);
     }
 
     #[test]

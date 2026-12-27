@@ -1,6 +1,6 @@
 import { TextButton } from "@material";
 import { Ui, Action, Panel, TextRange } from "state.slint";
-import { Description, Rule, Style } from "common.slint";
+import { Description, Rule, Small, Style } from "common.slint";
 
 // Keep the input itself in the pointer path: Slint owns hit testing, wrapping,
 // keyboard selection and scrolling the caret into the nearest scroll view.
@@ -9,7 +9,8 @@ export component SelectableText inherits VerticalLayout {
     in property <length> font-size: 15px;
     in property <int> font-weight: 400;
     in property <color> color: Style.ink;
-    in property <bool> message;
+    in property <string> copy-label;
+    in property <string> score;
     private property <bool> show-copy: Ui.mobile && input.has-selection && !touch.has-hover;
     private property <bool> floating;
     private property <length> cursor-y;
@@ -87,13 +88,15 @@ export component SelectableText inherits VerticalLayout {
             TextButton { text: "Copy"; clicked => { root.copy-selection(); } }
         }
     }
-    if root.message || (root.show-copy && !root.floating) : HorizontalLayout {
-        height: 44px; alignment: end;
+    if root.copy-label != "" || (root.show-copy && !root.floating) : HorizontalLayout {
+        height: 44px;
+        if root.score != "" && !root.show-copy : Small { text: "Score " + root.score; horizontal-stretch: 1; }
+        if root.score == "" || root.show-copy : Rectangle { horizontal-stretch: 1; }
         if root.show-copy && !root.floating : TextButton {
             text: "Copy"; clicked => { root.copy-selection(); }
         }
-        if root.message : TextButton {
-            text: "Copy message"; clicked => { Ui.perform(Action.copy-text, root.text); }
+        if root.copy-label != "" : TextButton {
+            text: root.copy-label; clicked => { Ui.perform(Action.copy-text, root.text); }
         }
     }
 }

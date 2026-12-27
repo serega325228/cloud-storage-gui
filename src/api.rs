@@ -56,16 +56,26 @@ pub struct Turn {
 
 #[derive(Clone, Deserialize)]
 pub struct Hit {
+    // Chat citations use response order rather than a global search rank.
+    #[serde(default)]
+    pub rank: u64,
     pub file_id: String,
     pub name: String,
     pub text: String,
     pub score: f32,
 }
 
+#[derive(Deserialize)]
+pub struct SearchPage {
+    pub hits: Vec<Hit>,
+    pub next_cursor: Option<String>,
+}
+
 #[derive(Clone, Deserialize)]
 pub struct Reply {
     pub answer: String,
     pub sources: Vec<Hit>,
+    pub context_limited: bool,
 }
 
 impl Client {
@@ -148,30 +158,36 @@ impl Client {
         Ok(())
     }
 
-    pub fn search(&mut self, query: &str, file: Option<&str>, limit: u8) -> Result<Vec<Hit>> {
-        let request = self
-            .request(Method::POST, &["search"])
-            .timeout(Duration::from_secs(150));
-        self.json(request.json(&json!({"query": query, "file_id": file, "limit": limit})))
-    }
-
     pub fn chat(
         &mut self,
         query: &str,
         file: Option<&str>,
-        limit: u8,
+        limit: Option<u8>,
         history: &[Turn],
     ) -> Result<Reply> {
         let request = self
-            .request(Method::POST, &["chat"])
+            .request(Method::POST, &["v2", "chat"])
             .timeout(Duration::from_secs(270))
             .header(CONTENT_TYPE, "application/json")
             .body(chat_body(query, file, limit, history)?);
-        self.json(request)
+        self.json(request).map_err(scope::research_error)
     }
 }
 
-fn chat_body(query: &str, file_id: Option<&str>, limit: u8, history: &[Turn]) -> Result<Vec<u8>> {
+fn validate_limit(limit: Option<u8>) -> Result<()> {
+    ensure!(
+        limit.is_none_or(|n| (1..=20).contains(&n)),
+        "Choose a source limit of 1–20 files or No limit"
+    );
+    Ok(())
+}
+
+fn chat_body(
+    query: &str,
+    file_id: Option<&str>,
+    source_limit: Option<u8>,
+    history: &[Turn],
+) -> Result<Vec<u8>> {
     #[derive(Serialize)]
     struct Exchange<'a> {
         question: &'a str,
@@ -180,12 +196,15 @@ fn chat_body(query: &str, file_id: Option<&str>, limit: u8, history: &[Turn]) ->
     #[derive(Serialize)]
     struct Chat<'a> {
         query: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
         file_id: Option<&'a str>,
-        limit: u8,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source_limit: Option<u8>,
         history: &'a [Exchange<'a>],
     }
 
     ensure!(query.len() <= 4096, "Questions can be at most 4096 bytes");
+    validate_limit(source_limit)?;
     let recent = &history[history.len().saturating_sub(8)..];
     let turns: Vec<_> = recent
         .iter()
@@ -198,7 +217,7 @@ fn chat_body(query: &str, file_id: Option<&str>, limit: u8, history: &[Turn]) ->
     let mut chat = Chat {
         query,
         file_id,
-        limit,
+        source_limit,
         history: &turns,
     };
     // JSON escaping can exceed the server's overall body limit even if each
@@ -233,6 +252,41 @@ mod tests {
     }
 
     #[test]
+    fn chat_omits_unset_filters_and_limits() {
+        for file in [None, Some("file")] {
+            for limit in [None, Some(1), Some(20)] {
+                let body = chat_body("湖", file, limit, &[]).unwrap();
+                let mut expected = json!({"query": "湖", "history": []});
+                if let Some(id) = file {
+                    expected["file_id"] = json!(id);
+                }
+                if let Some(n) = limit {
+                    expected["source_limit"] = json!(n);
+                }
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+                    expected
+                );
+            }
+        }
+        for n in [0, 21] {
+            assert!(chat_body("next", None, Some(n), &[]).is_err());
+        }
+        assert!(chat_body(&"é".repeat(2049), None, None, &[]).is_err());
+    }
+
+    #[test]
+    fn chat_decodes_unranked_sources_and_context_warning() {
+        let reply: Reply = serde_json::from_value(json!({
+            "answer": "[1]", "context_limited": true,
+            "sources": [{"file_id":"a", "name":"notes", "text":"湖", "score":0.8}]
+        }))
+        .unwrap();
+        assert!(reply.context_limited);
+        assert_eq!(reply.sources[0].text, "湖");
+    }
+
+    #[test]
     fn history_keeps_recent_turns_without_splitting_utf8() {
         let history: Vec<_> = (0..10)
             .map(|i| Turn {
@@ -240,7 +294,7 @@ mod tests {
                 answer: "é".repeat(2048),
             })
             .collect();
-        let body = chat_body("next", None, 5, &history).unwrap();
+        let body = chat_body("next", None, None, &history).unwrap();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let turns = json["history"].as_array().unwrap();
         assert_eq!(turns.len(), 8);
@@ -257,7 +311,7 @@ mod tests {
                 answer: "\n".repeat(4095),
             })
             .collect();
-        let body = chat_body("next", None, 5, &history).unwrap();
+        let body = chat_body("next", None, None, &history).unwrap();
         assert!(body.len() <= 64 * 1024);
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["history"][0]["question"], "1");

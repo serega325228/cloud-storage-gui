@@ -6,7 +6,7 @@ use super::{Drive, Trail};
 use crate::{
     Action, Display, Exchange, Location, Page, Panel, Ui,
     api::{Client, Node, Turn},
-    presentation::{citations, search_results},
+    presentation::Groups,
 };
 
 #[derive(Default)]
@@ -14,6 +14,13 @@ pub(super) struct Scopes {
     search: Search,
     chat_file: Option<String>,
     picker: Option<Picker>,
+    continuation: Option<Continuation>,
+}
+
+struct Continuation {
+    query: String,
+    limit: Option<u8>,
+    cursor: String,
 }
 
 // Even a single marked location is a scoped search, not the legacy file action.
@@ -195,6 +202,8 @@ fn clear_picker(ui: &Ui<'_>) {
 }
 
 fn clear_results(ui: &Ui<'_>) {
+    ui.set_has_more(false);
+    ui.set_restart_search(false);
     ui.set_last_query(Default::default());
     ui.set_search_results(ModelRc::default());
 }
@@ -214,7 +223,8 @@ pub fn clear_answers(ui: &Ui<'_>) {
 }
 
 impl Drive {
-    pub(super) fn invalidate_search(&self, display: &Display) {
+    pub(super) fn invalidate_search(&mut self, display: &Display) {
+        self.scope.continuation = None;
         // A move may change membership anywhere under a marked folder. Never
         // drop a missing location and thereby silently expand the next query.
         display.update(|ui| clear_results(&ui));
@@ -223,6 +233,7 @@ impl Drive {
     fn apply_search(&mut self, display: &Display, search: Search) {
         let summary = search.summary();
         self.scope.search = search;
+        self.scope.continuation = None;
         self.scope.picker = None;
         self.page = Page::Search;
         display.update(move |ui| {
@@ -384,13 +395,12 @@ impl Drive {
         Ok(())
     }
 
-    pub fn submit(&mut self, query: String, limit: u8, display: &Display) -> Result<()> {
+    pub fn submit(&mut self, query: String, limit: Option<u8>, display: &Display) -> Result<()> {
+        if self.page == Page::Search {
+            self.invalidate_search(display);
+        }
         ensure!(!query.trim().is_empty(), "Enter a question or phrase.");
         ensure!(query.len() <= 4096, "Questions can be at most 4096 bytes.");
-        ensure!(
-            (1..=20).contains(&limit),
-            "Choose a source limit from 1 to 20."
-        );
         if self.page == Page::Chat {
             let reply = self.api.chat(
                 &query,
@@ -412,29 +422,85 @@ impl Drive {
                 messages.push(Exchange {
                     question: query.into(),
                     answer: reply.answer.into(),
-                    sources: citations(reply.sources),
+                    sources: Groups::from_hits(reply.sources),
+                    context_limited: reply.context_limited,
                 });
             });
         } else {
             ensure!(self.page == Page::Search, "Open Content search first.");
-            self.invalidate_search(display);
-            let hits = match &self.scope.search {
-                Search::All => self.api.search(&query, None, limit)?,
-                Search::File(file) => self.api.search(&query, Some(file.id.as_str()), limit).map_err(|error| {
-                    if Client::status(&error) == Some(StatusCode::NOT_FOUND) {
-                        anyhow::anyhow!("File no longer available. Use Choose locations to review your selection.")
-                    } else { error }
-                })?,
-                Search::Marked(items) => {
-                    let ids: Vec<_> = items.iter().map(|item| item.id.as_str()).collect();
-                    self.api.search_scoped(&query, &ids, limit)?
-                }
-            };
-            display.update(move |ui| {
-                ui.set_last_query(query.into());
-                ui.set_search_results(search_results(hits));
-            });
+            return self.search_page(display, query, limit);
         }
+        Ok(())
+    }
+
+    pub(super) fn load_more(&mut self, display: &Display) -> Result<()> {
+        ensure!(self.page == Page::Search, "Open Content search first.");
+        let page = self
+            .scope
+            .continuation
+            .as_ref()
+            .context("Run the search again.")?;
+        self.search_page(display, page.query.clone(), page.limit)
+    }
+
+    // The single request worker serializes all scope changes and pages. Leave
+    // the cursor untouched on transport failure so Load more retries that page.
+    fn search_page(&mut self, display: &Display, query: String, limit: Option<u8>) -> Result<()> {
+        let cursor = self.scope.continuation.as_ref().map(|p| p.cursor.as_str());
+        let append = cursor.is_some();
+        let response = match &self.scope.search {
+            Search::All => self.api.search(&query, None, limit, cursor),
+            Search::File(file) => self
+                .api
+                .search(&query, Some(file.id.as_str()), limit, cursor),
+            Search::Marked(items) => {
+                let ids: Vec<_> = items.iter().map(|item| item.id.as_str()).collect();
+                self.api.search_scoped(&query, &ids, limit, cursor)
+            }
+        };
+        let page = match response {
+            Ok(page) => page,
+            Err(error) => match Client::status(&error) {
+                Some(StatusCode::CONFLICT) if append => {
+                    self.scope.continuation = None;
+                    display.update(move |ui| {
+                        clear_results(&ui);
+                        ui.set_last_query(query.into());
+                        ui.set_restart_search(true);
+                    });
+                    return Ok(());
+                }
+                Some(StatusCode::NOT_FOUND | StatusCode::FORBIDDEN) => {
+                    self.invalidate_search(display);
+                    anyhow::bail!(
+                        "A file or folder is no longer available. Review Choose locations before searching again."
+                    );
+                }
+                _ => return Err(error),
+            },
+        };
+
+        let has_more = page.next_cursor.is_some();
+        self.scope.continuation = page.next_cursor.map(|cursor| Continuation {
+            query: query.clone(),
+            limit,
+            cursor,
+        });
+        display.update(move |ui| {
+            if append {
+                if ui.get_last_query() != query.as_str() || !ui.get_has_more() {
+                    return;
+                }
+                let results = ui.get_search_results();
+                if let Some(groups) = results.as_any().downcast_ref::<Groups>() {
+                    groups.append(page.hits);
+                }
+            } else {
+                ui.set_search_results(Groups::from_hits(page.hits));
+                ui.set_last_query(query.into());
+            }
+            ui.set_has_more(has_more);
+        });
         Ok(())
     }
 }
