@@ -11,7 +11,7 @@ export component Account inherits ScrollView {
         spacing: 20px; padding-bottom: 24px;
         PageTitle {
             title: "Account";
-            IconButton { tooltip: "Refresh sessions"; icon: @image-url("icons/refresh-cw.svg"); clicked => { Ui.act(Action.refresh); } }
+            IconButton { accessible-label: "Refresh sessions"; icon: @image-url("icons/refresh-cw.svg"); clicked => { Ui.act(Action.refresh); } }
         }
         HorizontalLayout {
             spacing: 12px;

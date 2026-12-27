@@ -77,6 +77,19 @@ impl Selection {
         }
         false
     }
+
+    // Only unmodified desktop body clicks reach here. The first click sets
+    // both the single selection and the stable ID for a native double-click.
+    fn file_click(&mut self, id: SharedString, double: bool) -> bool {
+        if double && self.anchor.as_ref() == Some(&id) && self.ids.len() == 1 {
+            return true;
+        }
+        self.ids.clear();
+        self.ids.insert(id.clone());
+        self.anchor = Some(id);
+        false
+    }
+
     fn click(
         &mut self,
         rows: &ModelRc<Entry>,
@@ -216,6 +229,18 @@ pub(super) fn bind(window: &App, send: impl Fn(Request) + 'static) {
     });
     let weak = window.as_weak();
     let state = selection.clone();
+    ui.on_file_clicked(move |id, double| {
+        let app = weak.unwrap();
+        let ui = app.global::<Ui>();
+        let mut state = state.borrow_mut();
+        if state.file_click(id.clone(), double) {
+            ui.invoke_preview_file(id, ui.get_revision());
+        } else {
+            state.publish(&ui);
+        }
+    });
+    let weak = window.as_weak();
+    let state = selection.clone();
     ui.on_row_pressed(move |id, toggle, range| {
         let app = weak.unwrap();
         let ui = app.global::<Ui>();
@@ -305,6 +330,35 @@ mod tests {
             complete: *id != "partial",
             ..Default::default()
         }))
+    }
+
+    #[test]
+    fn desktop_double_click_requires_the_same_file_and_replaces_prior_marks() {
+        let mut s = Selection::default();
+        let list = rows(&["a", "b", "shared"]);
+        assert!(!s.file_click("a".into(), false));
+        assert_eq!(s.snapshot(&list), ["a"]);
+        assert!(!s.file_click("b".into(), true));
+        assert_eq!(s.snapshot(&list), ["b"]);
+        assert!(!s.file_click("b".into(), false));
+        assert!(s.file_click("b".into(), true));
+        s.click(&list, "shared".into(), true, false);
+        assert_eq!(s.snapshot(&list), ["b", "shared"]);
+        assert!(!s.file_click("shared".into(), false));
+        assert!(s.file_click("shared".into(), true));
+        assert_eq!(s.snapshot(&list), ["shared"]);
+        s.click(&list, "a".into(), false, true);
+        assert_eq!(s.snapshot(&list), ["a", "b", "shared"]);
+    }
+
+    #[test]
+    fn filtered_out_click_cannot_preview_replacement_at_same_index() {
+        let mut s = Selection::default();
+        s.file_click("a".into(), false);
+        let list = rows(&["b"]);
+        s.reconcile(&list);
+        assert!(!s.file_click("b".into(), true));
+        assert_eq!(s.snapshot(&list), ["b"]);
     }
 
     #[test]

@@ -133,7 +133,7 @@ export component Notice inherits Rectangle {
         }
         VerticalLayout {
             alignment: center;
-            IconButton { tooltip: "Dismiss"; icon: @image-url("icons/x.svg"); clicked => { Ui.notice = ""; } }
+            IconButton { accessible-label: "Dismiss"; icon: @image-url("icons/x.svg"); clicked => { Ui.notice = ""; } }
         }
     }
 }

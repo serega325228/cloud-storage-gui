@@ -3,6 +3,7 @@ mod destination;
 mod links;
 mod scope;
 pub(crate) mod text;
+mod uploads;
 
 use anyhow::{Context, Result, ensure};
 pub use scope::clear_answers;
@@ -49,7 +50,7 @@ pub struct Drive {
     selected: Option<Node>,
     picker: destination::Picker,
     copies: copies::Copies,
-    source: Option<Source>,
+    uploads: Option<uploads::Uploads>,
     transfer: Option<Transfer>,
     scope: scope::Scopes,
     history: Vec<Turn>,
@@ -65,7 +66,7 @@ impl Drive {
             selected: None,
             picker: Default::default(),
             copies: Default::default(),
-            source: None,
+            uploads: None,
             transfer: None,
             scope: Default::default(),
             history: Vec::new(),
@@ -88,6 +89,7 @@ impl Drive {
         self.path = path;
         let user = self.user.clone();
         let name = self.path.name().to_owned();
+        let folder_id = self.path.id().unwrap_or_default().to_owned();
         let nested = self.path.0.len() > 1;
         let parent = self
             .path
@@ -111,6 +113,7 @@ impl Drive {
         display.update(move |ui| {
             ui.set_page(page);
             ui.set_folder_name(name.into());
+            ui.set_folder_id(folder_id.into());
             ui.set_parent_name(parent.into());
             ui.set_nested(nested);
             if reset {
@@ -139,7 +142,27 @@ impl Drive {
             .context("Changes saved, but the list could not be refreshed")
     }
 
-    fn details(&mut self, display: &Display, node: Node) -> Result<()> {
+    pub(crate) fn preview_file(
+        &mut self,
+        display: &Display,
+        id: &str,
+        revision: i32,
+    ) -> Result<()> {
+        let node = self.api.details(id)?;
+        ensure!(
+            node.id == id,
+            "The file changed. Refresh the list and try again."
+        );
+        self.show_node(display, node, Some(revision))
+    }
+
+    fn show_node(
+        &mut self,
+        display: &Display,
+        node: Node,
+        preview_revision: Option<i32>,
+    ) -> Result<()> {
+        let preview = preview_revision.map(|revision| (revision, text::read(&mut self.api, &node)));
         let offset = if !node.complete {
             Some(size(self.api.offset(&node.id)?))
         } else {
@@ -148,12 +171,25 @@ impl Drive {
         self.selected = Some(node.clone());
         let user = self.user.clone();
         display.update(move |ui| {
+            if let Some((revision, _)) = &preview
+                && !text::current_list(&ui, *revision, &node.id)
+            {
+                return;
+            }
             let mut selected = entry(node, &user);
             if let Some(offset) = offset {
                 selected.offset = offset.into();
             }
             ui.set_selected(selected);
-            ui.set_panel(Panel::Info);
+            match preview {
+                Some((_, Ok(content))) => text::show(&ui, content),
+                Some((_, Err(reason))) => {
+                    ui.set_error(true);
+                    ui.set_notice(format!("{reason:#}").into());
+                    ui.set_panel(Panel::Info);
+                }
+                None => ui.set_panel(Panel::Info),
+            }
         });
         Ok(())
     }
@@ -198,21 +234,12 @@ impl Drive {
             self.transfer = Some(Transfer::Upload(node.clone(), source));
             return self.run_transfer(display);
         }
-        let method = if (1..=32 * 1024 * 1024).contains(&source.size) {
-            self.api.index_method(&source.name)?
-        } else {
-            None
-        };
-        let name = source.name.clone();
-        let length = size(source.size);
-        self.source = Some(source);
-        display.update(move |ui| {
-            ui.set_upload_name(name.into());
-            ui.set_upload_size(length.into());
-            ui.set_upload_method(method.unwrap_or_default().into());
-            ui.set_panel(Panel::Upload);
-        });
-        Ok(())
+        self.review_uploads(
+            display,
+            self.path.id().map(str::to_owned),
+            vec![source],
+            vec![],
+        )
     }
 
     fn run_transfer(&mut self, display: &Display) -> Result<()> {
@@ -253,7 +280,7 @@ impl Drive {
                 if action == Action::Open && node.kind == "folder" {
                     self.listing(display, self.page, self.path.enter(node))
                 } else {
-                    self.details(display, node)
+                    self.show_node(display, node, None)
                 }
             }
             Action::Folder => {
@@ -274,7 +301,7 @@ impl Drive {
                 )
             }
             Action::MoveUp => self.navigate_destination(display, None),
-            Action::MoveHere => self.confirm_destination(display),
+            Action::MoveHere => self.confirm_destination(display, None),
             Action::ChooseScope
             | Action::ScopeFiles
             | Action::ScopeShared
@@ -332,15 +359,7 @@ impl Drive {
                 self.pick(display, value, action == Action::PickResume)
             }
             Action::Upload | Action::UploadIndexed => {
-                let source = self.source.as_ref().context("Select a file.")?;
-                let node = self.api.create_file(
-                    self.path.id(),
-                    &source.name,
-                    source.size,
-                    action == Action::UploadIndexed,
-                )?;
-                self.transfer = Some(Transfer::Upload(node, self.source.take().unwrap()));
-                self.run_transfer(display)
+                self.start_uploads(display, action == Action::UploadIndexed)
             }
             Action::Save => {
                 if let Some(download) = Transfer::download(self.selection()?, value)? {
@@ -349,9 +368,10 @@ impl Drive {
                 }
                 Ok(())
             }
+            Action::Resume if self.uploads.is_some() => self.continue_uploads(display),
             Action::Resume => self.run_transfer(display),
+            Action::Discard if self.uploads.is_some() => self.stop_uploads(display),
             Action::Discard => {
-                self.source = None;
                 let upload = matches!(self.transfer.take(), Some(Transfer::Upload(..)));
                 display.update(|ui| ui.set_panel(Panel::None));
                 if upload {

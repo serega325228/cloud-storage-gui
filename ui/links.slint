@@ -94,7 +94,7 @@ component ActiveLinks inherits VerticalLayout {
         height: 44px;
         Label { text: "Active links"; font-weight: 650; horizontal-stretch: 1; }
         IconButton {
-            icon: @image-url("icons/refresh-cw.svg"); tooltip: "Refresh links"; enabled: !Ui.busy;
+            icon: @image-url("icons/refresh-cw.svg"); accessible-label: "Refresh links"; enabled: !Ui.busy;
             clicked => { root.confirming = ""; Ui.act(Action.links); }
         }
     }

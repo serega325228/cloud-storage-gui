@@ -15,10 +15,11 @@ pub struct CopyRequest {
     pub request_id: String,
     pub node_ids: Vec<String>,
     pub parent_id: Option<String>,
+    pub copy_index: bool,
 }
 
 impl CopyRequest {
-    pub fn new(node_ids: Vec<String>, parent_id: Option<String>) -> Result<Self> {
+    pub fn new(node_ids: Vec<String>, parent_id: Option<String>, copy_index: bool) -> Result<Self> {
         ensure!(
             (1..=100).contains(&node_ids.len())
                 && node_ids.iter().collect::<HashSet<_>>().len() == node_ids.len(),
@@ -28,6 +29,7 @@ impl CopyRequest {
             request_id: Uuid::new_v4().to_string(),
             node_ids,
             parent_id,
+            copy_index,
         })
     }
 }
@@ -105,9 +107,11 @@ mod tests {
 
     #[test]
     fn retry_payload_preserves_order_key_and_explicit_root() {
-        let request = CopyRequest::new(vec!["b".into(), "a".into()], None).unwrap();
-        let expected =
-            json!({"node_ids": ["b", "a"], "request_id": request.request_id, "parent_id": null});
+        let request = CopyRequest::new(vec!["b".into(), "a".into()], None, false).unwrap();
+        let expected = json!({
+            "node_ids": ["b", "a"], "request_id": request.request_id,
+            "parent_id": null, "copy_index": false
+        });
         assert_eq!(serde_json::to_value(&request).unwrap(), expected);
         assert_eq!(
             Uuid::parse_str(&request.request_id)
@@ -115,16 +119,19 @@ mod tests {
                 .get_version_num(),
             4
         );
-        let next = CopyRequest::new(request.node_ids, Some("target".into())).unwrap();
+        let next = CopyRequest::new(request.node_ids, None, true).unwrap();
         assert_ne!(request.request_id, next.request_id);
-        assert_eq!(serde_json::to_value(next).unwrap()["parent_id"], "target");
+        assert_eq!(serde_json::to_value(next).unwrap()["copy_index"], true);
+        let nested = CopyRequest::new(vec!["a".into()], Some("target".into()), false).unwrap();
+        assert_eq!(serde_json::to_value(nested).unwrap()["parent_id"], "target");
     }
 
     #[test]
     fn invalid_source_sets_are_not_trimmed_or_deduplicated() {
-        assert!(CopyRequest::new(vec![], None).is_err());
-        assert!(CopyRequest::new(vec!["a".into(), "a".into()], None).is_err());
-        assert!(CopyRequest::new((0..101).map(|i| i.to_string()).collect(), None).is_err());
+        assert!(CopyRequest::new(vec![], None, true).is_err());
+        assert!(CopyRequest::new(vec!["a".into(), "a".into()], None, false).is_err());
+        let too_many = (0..101).map(|i| i.to_string()).collect();
+        assert!(CopyRequest::new(too_many, None, true).is_err());
     }
 
     #[test]

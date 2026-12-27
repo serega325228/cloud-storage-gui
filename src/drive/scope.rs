@@ -5,7 +5,7 @@ use slint::{Model, ModelRc, SharedString, VecModel};
 use super::{Drive, Trail};
 use crate::{
     Action, Display, Exchange, Location, Page, Panel, Ui,
-    api::{Client, Node, Turn},
+    api::{Client, Node, SourceLimit, Turn},
     presentation::Groups,
 };
 
@@ -19,7 +19,7 @@ pub(super) struct Scopes {
 
 struct Continuation {
     query: String,
-    limit: Option<u8>,
+    limit: SourceLimit,
     cursor: String,
 }
 
@@ -83,7 +83,11 @@ fn location(node: Node, user: &str, path: &SharedString, marked: bool) -> Locati
     let detail = if node.owner_id == user {
         path.clone()
     } else {
-        format!("{path} · Owner {:.8} · Item {:.8}", node.owner_id, node.id).into()
+        let owner = node
+            .owner_username
+            .as_deref()
+            .unwrap_or("Owner unavailable");
+        format!("{path} · {owner} · Item {:.8}", node.id).into()
     };
     Location {
         id: node.id.into(),
@@ -395,7 +399,7 @@ impl Drive {
         Ok(())
     }
 
-    pub fn submit(&mut self, query: String, limit: Option<u8>, display: &Display) -> Result<()> {
+    pub fn submit(&mut self, query: String, limit: SourceLimit, display: &Display) -> Result<()> {
         if self.page == Page::Search {
             self.invalidate_search(display);
         }
@@ -445,7 +449,7 @@ impl Drive {
 
     // The single request worker serializes all scope changes and pages. Leave
     // the cursor untouched on transport failure so Load more retries that page.
-    fn search_page(&mut self, display: &Display, query: String, limit: Option<u8>) -> Result<()> {
+    fn search_page(&mut self, display: &Display, query: String, limit: SourceLimit) -> Result<()> {
         let cursor = self.scope.continuation.as_ref().map(|p| p.cursor.as_str());
         let append = cursor.is_some();
         let response = match &self.scope.search {
@@ -513,6 +517,8 @@ mod tests {
         Node {
             id: id.into(),
             owner_id: owner.into(),
+            owner_username: None,
+            folder_size_bytes: None,
             parent_id: Some("private-parent".into()),
             name: if folder { "Reports" } else { "notes.txt" }.into(),
             kind: if folder { "folder" } else { "file" }.into(),
@@ -523,6 +529,22 @@ mod tests {
             index_status: "disabled".into(),
             index_error: None,
         }
+    }
+
+    #[test]
+    fn direct_grants_show_names_and_distinguish_same_owner_duplicates() {
+        let path = "Shared with me".into();
+        let mut file = node("first", "secret-id", false);
+        let legacy = location(file.clone(), "me", &path, false);
+        assert_eq!(
+            legacy.detail,
+            "Shared with me · Owner unavailable · Item first"
+        );
+        file.owner_username = Some("María".into());
+        let first = location(file.clone(), "me", &path, true);
+        assert_eq!(first.detail, "Shared with me · María · Item first");
+        file.id = "second".into();
+        assert_ne!(first.detail, location(file, "me", &path, true).detail);
     }
 
     #[test]

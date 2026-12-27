@@ -179,14 +179,24 @@ impl Drive {
         Ok(())
     }
 
-    pub(super) fn confirm_destination(&mut self, display: &Display) -> Result<()> {
+    pub(crate) fn confirm_destination(
+        &mut self,
+        display: &Display,
+        copy_index: Option<bool>,
+    ) -> Result<()> {
+        ensure!(
+            self.picker.copying == copy_index.is_some(),
+            "Review the operation and choose whether to copy search indexes."
+        );
         ensure!(
             self.picker.valid() && !self.picker.sources.is_empty(),
             "Choose a different destination."
         );
         let parent = self.picker.path.id().map(str::to_owned);
-        if self.picker.copying {
-            return self.start_copy(display, self.picker.sources.clone(), parent);
+        if let Some(copy_index) = copy_index {
+            self.start_copy(display, self.picker.sources.clone(), parent, copy_index)?;
+            self.picker = Picker::default();
+            return Ok(());
         }
         display.update(|ui| ui.set_moving(true));
         let ids = std::mem::take(&mut self.picker.sources);

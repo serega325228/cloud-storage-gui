@@ -31,10 +31,12 @@ pub struct Device {
 pub struct Node {
     pub id: String,
     pub owner_id: String,
+    pub owner_username: Option<String>,
     pub parent_id: Option<String>,
     pub name: String,
     pub kind: String,
     pub size: Option<u64>,
+    pub folder_size_bytes: Option<u64>,
     pub complete: bool,
     pub created_at: String,
     pub index_method: Option<String>,
@@ -162,7 +164,7 @@ impl Client {
         &mut self,
         query: &str,
         file: Option<&str>,
-        limit: Option<u8>,
+        limit: SourceLimit,
         history: &[Turn],
     ) -> Result<Reply> {
         let request = self
@@ -174,18 +176,24 @@ impl Client {
     }
 }
 
-fn validate_limit(limit: Option<u8>) -> Result<()> {
-    ensure!(
-        limit.is_none_or(|n| (1..=20).contains(&n)),
-        "Choose a source limit of 1–20 files or No limit"
-    );
-    Ok(())
+#[derive(Clone, Copy, Serialize)]
+pub struct SourceLimit(u8);
+
+impl TryFrom<i32> for SourceLimit {
+    type Error = &'static str;
+
+    fn try_from(value: i32) -> Result<Self, Self::Error> {
+        match value {
+            1..=20 => Ok(Self(value as u8)),
+            _ => Err("Choose a maximum of 1–20 files."),
+        }
+    }
 }
 
 fn chat_body(
     query: &str,
     file_id: Option<&str>,
-    source_limit: Option<u8>,
+    source_limit: SourceLimit,
     history: &[Turn],
 ) -> Result<Vec<u8>> {
     #[derive(Serialize)]
@@ -198,13 +206,11 @@ fn chat_body(
         query: &'a str,
         #[serde(skip_serializing_if = "Option::is_none")]
         file_id: Option<&'a str>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        source_limit: Option<u8>,
+        source_limit: SourceLimit,
         history: &'a [Exchange<'a>],
     }
 
     ensure!(query.len() <= 4096, "Questions can be at most 4096 bytes");
-    validate_limit(source_limit)?;
     let recent = &history[history.len().saturating_sub(8)..];
     let turns: Vec<_> = recent
         .iter()
@@ -252,16 +258,21 @@ mod tests {
     }
 
     #[test]
-    fn chat_omits_unset_filters_and_limits() {
+    fn source_limit_rejects_invalid_values_before_narrowing() {
+        for n in [-255, 0, 21, 257] {
+            assert!(SourceLimit::try_from(n).is_err());
+        }
+    }
+
+    #[test]
+    fn chat_always_sends_the_file_limit() {
         for file in [None, Some("file")] {
-            for limit in [None, Some(1), Some(20)] {
+            for n in [1, 5, 20] {
+                let limit = SourceLimit::try_from(n).unwrap();
                 let body = chat_body("湖", file, limit, &[]).unwrap();
-                let mut expected = json!({"query": "湖", "history": []});
+                let mut expected = json!({"query": "湖", "history": [], "source_limit": n});
                 if let Some(id) = file {
                     expected["file_id"] = json!(id);
-                }
-                if let Some(n) = limit {
-                    expected["source_limit"] = json!(n);
                 }
                 assert_eq!(
                     serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
@@ -269,10 +280,7 @@ mod tests {
                 );
             }
         }
-        for n in [0, 21] {
-            assert!(chat_body("next", None, Some(n), &[]).is_err());
-        }
-        assert!(chat_body(&"é".repeat(2049), None, None, &[]).is_err());
+        assert!(chat_body(&"é".repeat(2049), None, SourceLimit(5), &[]).is_err());
     }
 
     #[test]
@@ -294,7 +302,7 @@ mod tests {
                 answer: "é".repeat(2048),
             })
             .collect();
-        let body = chat_body("next", None, None, &history).unwrap();
+        let body = chat_body("next", None, SourceLimit(5), &history).unwrap();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let turns = json["history"].as_array().unwrap();
         assert_eq!(turns.len(), 8);
@@ -311,7 +319,7 @@ mod tests {
                 answer: "\n".repeat(4095),
             })
             .collect();
-        let body = chat_body("next", None, None, &history).unwrap();
+        let body = chat_body("next", None, SourceLimit(5), &history).unwrap();
         assert!(body.len() <= 64 * 1024);
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["history"][0]["question"], "1");

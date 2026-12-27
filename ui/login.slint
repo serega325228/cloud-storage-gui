@@ -19,7 +19,7 @@ component LoginForm inherits VerticalLayout {
         padding-top: root.narrow ? 12px : 0px;
         padding-bottom: 10px;
         Label { text: root.register ? "Create an account" : "Sign in"; font-size: root.narrow ? 30px : 36px; font-weight: 700; letter-spacing: -1px; }
-        Description { text: root.register ? "Choose a username and a password of 12–1,024 characters." : "Connect to your storage server to access your files."; }
+        Description { text: root.register ? "Choose a username and a password of 12–20 characters." : "Connect to your storage server to access your files."; }
     }
     HorizontalLayout {
         spacing: 8px; height: 58px;
@@ -33,7 +33,7 @@ component LoginForm inherits VerticalLayout {
         VerticalLayout {
             alignment: center;
             IconButton {
-                tooltip: "Test connection"; icon: @image-url("icons/activity.svg");
+                accessible-label: "Test connection"; icon: @image-url("icons/activity.svg");
                 enabled: !Ui.busy && Ui.server != ""; height: 44px; width: 44px;
                 clicked => { Ui.perform(Action.health, Ui.server); }
             }
@@ -44,14 +44,24 @@ component LoginForm inherits VerticalLayout {
         leading-icon: @image-url("icons/user-round.svg");
         accepted => { password.focus(); }
     }
-    password := TextField {
-        label: "Password"; accessible-label: "Password"; height: 58px; enabled: !Ui.busy;
-        input-type: root.reveal ? InputType.text : InputType.password;
-        leading-icon: @image-url("icons/lock-keyhole.svg");
-        trailing-icon: root.reveal ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
-        trailing-icon-clicked => { root.reveal = !root.reveal; }
-        edited => { Ui.notice = ""; }
-        accepted => { root.submit(); }
+    HorizontalLayout {
+        spacing: 8px; height: 58px;
+        password := TextField {
+            label: "Password"; accessible-label: "Password"; enabled: !Ui.busy; horizontal-stretch: 1;
+            input-type: root.reveal ? InputType.text : InputType.password;
+            leading-icon: @image-url("icons/lock-keyhole.svg");
+            edited => { Ui.notice = ""; }
+            accepted => { root.submit(); }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                accessible-label: root.reveal ? "Hide password" : "Show password";
+                icon: root.reveal ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
+                enabled: !Ui.busy; height: 44px; width: 44px;
+                clicked => { root.reveal = !root.reveal; }
+            }
+        }
     }
     if Ui.notice != "" : Notice { }
     VerticalLayout {

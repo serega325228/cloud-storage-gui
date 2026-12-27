@@ -17,6 +17,8 @@ mod clipboard;
 mod drive;
 #[cfg(target_os = "ios")]
 mod ios;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod native_drop;
 mod presentation;
 mod selection;
 mod transfer;
@@ -31,9 +33,12 @@ enum Request {
         register: bool,
     },
     Perform(Action, String),
+    DropFiles(Vec<std::path::PathBuf>, Option<String>),
+    PreviewFile(String, i32),
     Batch(Batch, Vec<String>, Option<String>),
+    CopyHere(bool),
     CreateLink(i32, String, LinkCreation),
-    Submit(String, Option<u8>),
+    Submit(String, api::SourceLimit),
 }
 
 struct Display {
@@ -65,10 +70,10 @@ impl Display {
             ui.set_tab(0);
             ui.set_filter(Default::default());
             ui.set_folder_name(Default::default());
+            ui.set_folder_id(Default::default());
             ui.set_parent_name(Default::default());
             ui.set_nested(false);
             ui.set_dragging(false);
-            ui.set_limit_enabled(false);
             ui.set_limit_value(5);
             ui.set_resuming(false);
             ui.set_copying(false);
@@ -89,8 +94,9 @@ impl Display {
             drive::text::clear_preview(&ui);
             ui.set_progress_label(Default::default());
             ui.set_progress(0.);
-            ui.set_upload_method(Default::default());
-            ui.set_upload_size(Default::default());
+            ui.set_upload_items(Default::default());
+            ui.set_upload_rejected(Default::default());
+            ui.set_upload_eligible(0);
             ui.set_notice(Default::default());
             ui.set_indexing(false);
             ui.set_selected(Entry::default());
@@ -99,7 +105,7 @@ impl Display {
             ui.set_destinations(ModelRc::default());
             ui.set_destination(Default::default());
             ui.set_revoke_id(Default::default());
-            ui.set_upload_name(Default::default());
+            ui.set_upload_destination(Default::default());
             ui.set_transfer_title(Default::default());
             drive::clear_answers(&ui);
         });
@@ -183,9 +189,19 @@ fn worker(rx: mpsc::Receiver<Request>, display: Display) {
                             result.map_err(|_| anyhow::anyhow!("Signed out locally. The server could not confirm revocation. Check your sessions after signing in again."))
                         }
                         Request::Perform(action, value) => active.perform(action, value, &display),
+                        Request::DropFiles(paths, parent) => {
+                            let (sources, rejected) = transfer::validate_drop(paths);
+                            active.review_uploads(&display, parent, sources, rejected)
+                        }
+                        Request::PreviewFile(id, revision) => {
+                            active.preview_file(&display, &id, revision)
+                        }
                         Request::Submit(query, limit) => active.submit(query, limit, &display),
                         Request::Batch(operation, ids, target) => {
                             active.batch(&display, operation, ids, target)
+                        }
+                        Request::CopyHere(copy_index) => {
+                            active.confirm_destination(&display, Some(copy_index))
                         }
                         Request::CreateLink(days, password, capability) => {
                             active.create_link(&display, days, password, capability)
@@ -221,7 +237,11 @@ fn worker(rx: mpsc::Receiver<Request>, display: Display) {
 }
 
 pub fn run() -> Result<(), slint::PlatformError> {
+    #[cfg(target_os = "linux")]
+    native_drop::configure()?;
     let window = App::new()?;
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    native_drop::bind(&window);
     let ui = window.global::<Ui>();
     let mobile = cfg!(any(target_os = "android", target_os = "ios"));
     ui.set_mobile(mobile);
@@ -257,10 +277,51 @@ pub fn run() -> Result<(), slint::PlatformError> {
         }
     };
     selection::bind(&window, send.clone());
+    let dropped = send.clone();
+    let weak = window.as_weak();
+    ui.on_file_drop(move |data, target, commit| {
+        let app = weak.unwrap();
+        let ui = app.global::<Ui>();
+        if mobile
+            || ui.get_busy()
+            || ui.get_page() != Page::Files
+            || ui.get_username().is_empty()
+            || ui.get_panel() != Panel::None
+            || ui.get_dragging()
+            || ui.get_sweeping()
+            || data.user_data().is_some()
+            || !data.has_file_paths()
+        {
+            return false;
+        }
+        if commit {
+            let paths = data
+                .file_paths()
+                .map(|paths| paths.map(std::path::Path::to_owned).collect::<Vec<_>>());
+            match paths {
+                Ok(paths) if !paths.is_empty() => {
+                    dropped(Request::DropFiles(
+                        paths,
+                        (!target.is_empty()).then(|| target.into()),
+                    ));
+                }
+                _ => {
+                    ui.set_error(true);
+                    ui.set_notice("Could not read the dropped files. Try Upload instead.".into());
+                    return false;
+                }
+            }
+        }
+        true
+    });
     ui.on_word_at(clipboard::word_at);
     ui.on_selected_text(clipboard::selected_text);
     let weak = window.as_weak();
     ui.on_clear_preview(move || drive::text::clear_preview(&weak.unwrap().global::<Ui>()));
+    let preview = send.clone();
+    ui.on_preview_file(move |id, revision| preview(Request::PreviewFile(id.into(), revision)));
+    let copy = send.clone();
+    ui.on_copy_here(move |copy_index| copy(Request::CopyHere(copy_index)));
     let create = send.clone();
     ui.on_create_link(move |days, password, capability| {
         create(Request::CreateLink(days, password.into(), capability))
@@ -277,19 +338,17 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let perform = send.clone();
     ui.on_perform(move |action, value| perform(Request::Perform(action, value.into())));
     let weak = window.as_weak();
-    ui.on_submit(move |question, enabled, value| {
-        if enabled && !(1..=20).contains(&value) {
-            let app = weak.unwrap();
-            let ui = app.global::<Ui>();
-            ui.set_error(true);
-            ui.set_notice("Choose a limit of 1–20 files or No limit.".into());
-            return;
-        }
-        send(Request::Submit(
-            question.into(),
-            enabled.then_some(value as u8),
-        ))
-    });
+    ui.on_submit(
+        move |question, value| match api::SourceLimit::try_from(value) {
+            Ok(limit) => send(Request::Submit(question.into(), limit)),
+            Err(message) => {
+                let app = weak.unwrap();
+                let ui = app.global::<Ui>();
+                ui.set_error(true);
+                ui.set_notice(message.into());
+            }
+        },
+    );
     let stop = paused.clone();
     ui.on_pause(move || stop.store(true, Ordering::Relaxed));
     let result = window.run();

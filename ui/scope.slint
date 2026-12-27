@@ -11,7 +11,7 @@ component LocationRow inherits HorizontalLayout {
         if !root.review : IconButton {
             width: 44px; height: 44px;
             enabled: !Ui.busy;
-            tooltip: (root.item.marked ? "Unmark " : "Mark ") + root.item.name;
+            accessible-label: (root.item.marked ? "Unmark " : "Mark ") + root.item.name;
             icon: root.item.marked ? @image-url("icons/check.svg") : @image-url("icons/plus.svg");
             accessible-checkable: true; accessible-checked: root.item.marked;
             clicked => { Ui.perform(Action.scope-toggle, root.item.id); }
@@ -34,7 +34,7 @@ component LocationRow inherits HorizontalLayout {
                     color: root.item.marked && !root.review ? Style.primary : Style.ink;
                 }
                 if root.review || root.item.detail != Ui.scope-path : Description {
-                    text: root.item.detail; font-size: 13px;
+                    text: root.item.detail; font-size: 13px; wrap: char-wrap;
                 }
             }
             if !root.review && root.item.folder : Glyph { side: 18px; source: @image-url("icons/chevron-right.svg"); }
@@ -44,7 +44,7 @@ component LocationRow inherits HorizontalLayout {
     if root.review : VerticalLayout {
         alignment: center;
         IconButton {
-            width: 44px; height: 44px; tooltip: "Remove " + root.item.name;
+            width: 44px; height: 44px; accessible-label: "Remove " + root.item.name;
             icon: @image-url("icons/x.svg"); enabled: !Ui.busy;
             clicked => { Ui.perform(Action.scope-remove, root.item.id); }
         }
@@ -74,7 +74,7 @@ export component ScopePicker inherits VerticalLayout {
     if Ui.scope-path != "" : VerticalLayout {
         HorizontalLayout {
             height: 44px;
-            IconButton { tooltip: "Back"; icon: @image-url("icons/arrow-left.svg"); clicked => { Ui.act(Action.scope-up); } }
+            IconButton { accessible-label: "Back"; icon: @image-url("icons/arrow-left.svg"); clicked => { Ui.act(Action.scope-up); } }
             Rectangle { horizontal-stretch: 1; }
             TextButton { text: "Chosen (" + root.count + ")"; clicked => { Ui.act(Action.scope-home); } }
         }

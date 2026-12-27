@@ -161,11 +161,10 @@ impl Client {
     pub fn upload(
         &mut self,
         node: &Node,
-        path: &Path,
+        mut file: File,
         mut progress: impl FnMut(u64, u64) -> bool,
     ) -> Result<bool> {
         let size = node.size.context("Choose a file to upload")?;
-        let mut file = File::open(path).context("Cannot open the selected file")?;
         let metadata = file.metadata()?;
         ensure!(
             metadata.is_file() && metadata.len() == size,
@@ -303,6 +302,8 @@ mod tests {
             id: "shared".into(),
             name: "notes.txt".into(),
             owner_id: "other".into(),
+            owner_username: None,
+            folder_size_bytes: None,
             kind: "file".into(),
             size: Some(0),
             complete: true,

@@ -70,10 +70,10 @@ component Workspace inherits Rectangle {
             }
             if Ui.compact && root.height < 440px : HorizontalLayout {
                 height: 44px;
-                IconButton { tooltip: "Files"; icon: @image-url("icons/hard-drive.svg"); clicked => { Ui.act(Action.files); } }
-                IconButton { tooltip: "Shared"; icon: @image-url("icons/users.svg"); clicked => { Ui.act(Action.shared); } }
-                IconButton { tooltip: "Search"; icon: @image-url("icons/search.svg"); clicked => { Ui.act(Action.search); } }
-                IconButton { tooltip: "Chat"; icon: @image-url("icons/messages-square.svg"); clicked => { Ui.act(Action.chat); } }
+                IconButton { accessible-label: "Files"; icon: @image-url("icons/hard-drive.svg"); clicked => { Ui.act(Action.files); } }
+                IconButton { accessible-label: "Shared"; icon: @image-url("icons/users.svg"); clicked => { Ui.act(Action.shared); } }
+                IconButton { accessible-label: "Search"; icon: @image-url("icons/search.svg"); clicked => { Ui.act(Action.search); } }
+                IconButton { accessible-label: "Chat"; icon: @image-url("icons/messages-square.svg"); clicked => { Ui.act(Action.chat); } }
             }
             if Ui.compact && root.height >= 440px : NavigationBar {
                 height: 80px;

@@ -4,7 +4,7 @@ use anyhow::{Result, anyhow, ensure};
 use reqwest::{Method, StatusCode, blocking::RequestBuilder};
 use serde::Serialize;
 
-use super::{Client, SearchPage, validate_limit};
+use super::{Client, SearchPage, SourceLimit};
 
 #[derive(Serialize)]
 struct Search<'a> {
@@ -13,8 +13,7 @@ struct Search<'a> {
     file_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     node_ids: Option<&'a [&'a str]>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    source_limit: Option<u8>,
+    source_limit: SourceLimit,
     #[serde(skip_serializing_if = "Option::is_none")]
     cursor: Option<&'a str>,
 }
@@ -24,7 +23,7 @@ impl Client {
         &mut self,
         query: &str,
         file_id: Option<&str>,
-        source_limit: Option<u8>,
+        source_limit: SourceLimit,
         cursor: Option<&str>,
     ) -> Result<SearchPage> {
         self.search_page(Search {
@@ -40,7 +39,7 @@ impl Client {
         &mut self,
         query: &str,
         node_ids: &[&str],
-        source_limit: Option<u8>,
+        source_limit: SourceLimit,
         cursor: Option<&str>,
     ) -> Result<SearchPage> {
         self.search_page(Search {
@@ -53,7 +52,6 @@ impl Client {
     }
 
     fn search_request(&self, search: &Search<'_>) -> Result<RequestBuilder> {
-        validate_limit(search.source_limit)?;
         ensure!(
             search.query.len() <= 4096,
             "Searches can be at most 4096 bytes"
@@ -113,7 +111,7 @@ mod tests {
     use serde_json::{Value, json};
 
     #[test]
-    fn search_repeats_scope_and_optional_file_limit_on_later_pages() {
+    fn search_repeats_scope_and_file_limit_on_later_pages() {
         let client = Client::new("https://example.org/storage").unwrap();
         let ids = ["folder", "nested", "file"];
         for (file_id, node_ids, filter) in [
@@ -121,7 +119,8 @@ mod tests {
             (Some("file"), None, json!({"file_id": "file"})),
             (None, Some(ids.as_slice()), json!({"node_ids": ids})),
         ] {
-            for source_limit in [None, Some(1), Some(20)] {
+            for n in [1, 2, 5, 20] {
+                let source_limit = SourceLimit::try_from(n).unwrap();
                 for cursor in [None, Some("opaque")] {
                     let search = Search {
                         query: "湖",
@@ -138,9 +137,7 @@ mod tests {
                             .unwrap();
                     let mut expected = filter.clone();
                     expected["query"] = json!("湖");
-                    if let Some(n) = source_limit {
-                        expected["source_limit"] = json!(n);
-                    }
+                    expected["source_limit"] = json!(n);
                     if let Some(token) = cursor {
                         expected["cursor"] = json!(token);
                     }
@@ -151,21 +148,16 @@ mod tests {
     }
 
     #[test]
-    fn invalid_limits_and_empty_selections_never_become_global_searches() {
+    fn empty_selections_never_become_global_searches() {
         let client = Client::new("https://example.org").unwrap();
-        let mut search = Search {
+        let search = Search {
             query: "query",
             file_id: None,
             node_ids: Some(&[]),
-            source_limit: None,
+            source_limit: SourceLimit(5),
             cursor: None,
         };
         assert!(client.search_request(&search).is_err());
-        search.node_ids = None;
-        for n in [0, 21] {
-            search.source_limit = Some(n);
-            assert!(client.search_request(&search).is_err());
-        }
     }
 
     #[test]

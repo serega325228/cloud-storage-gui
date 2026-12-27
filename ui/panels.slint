@@ -2,7 +2,7 @@ import { ScrollView, TextField, IconButton, FilledButton, OutlineButton, TextBut
 import { Ui, Action, Panel } from "state.slint";
 import { TextPreview } from "text.slint";
 import { ScopePicker } from "scope.slint";
-import { CopyJobs } from "copies.slint";
+import { CopyJobs, CopyIndexPicker, IndexChoice } from "copies.slint";
 import { Links, SharingTabs } from "links.slint";
 import { Style, Rule, Glyph, Label, Description, Small, Command, FileGlyph, HitArea, Notice } from "common.slint";
 
@@ -14,10 +14,13 @@ component FileActions inherits VerticalLayout {
         VerticalLayout {
             spacing: 4px;
             Description { text: Ui.selected.name; font-size: 18px; font-weight: 650; color: Style.ink; wrap: char-wrap; }
-            Small { text: (Ui.selected.folder ? "Folder" : Ui.selected.size) + "  ·  " + Ui.selected.timestamp; }
+            Description { text: (Ui.selected.folder ? "Folder · " : "") + Ui.selected.size + "  ·  " + Ui.selected.timestamp; font-size: 13px; }
         }
     }
-    if !Ui.selected.owned : Description { text: "Read only. Owner: " + Ui.selected.owner; font-size: 13px; }
+    if !Ui.selected.owned : Description {
+        text: "Read only. " + (Ui.selected.owner == "Owner unavailable" ? "" : "Owner: ") + Ui.selected.owner;
+        font-size: 13px; wrap: char-wrap;
+    }
     if !Ui.selected.complete : Description { text: Ui.selected.offset + " uploaded. Select the original file to continue."; }
     if Ui.selected.method != "" && Ui.selected.complete : Description {
         text: Ui.selected.method + "  ·  " + Ui.selected.index-label;
@@ -79,22 +82,27 @@ component NameEditor inherits VerticalLayout {
 }
 
 component MovePicker inherits VerticalLayout {
+    private property <IndexChoice> index-choice: IndexChoice.unanswered;
     spacing: 8px;
     Description {
         text: (Ui.copying ? "Make independent copies of " : "Move ") + Ui.source-count +
             (Ui.source-count == 1 ? " item. " : " items. ") +
-            (Ui.copying ? "People with access to this folder may see the copies. On supported servers, indexed files keep a separate search index. Unindexed files stay unindexed." :
+            (Ui.copying ? "People with access to this folder may see the copies." :
                 "Moving can change inherited sharing. Items move one at a time.");
     }
+    if Ui.copying : CopyIndexPicker { choice <=> root.index-choice; }
     HorizontalLayout {
         height: 48px; spacing: 6px;
-        if !Ui.destination-root : IconButton { tooltip: "Parent folder"; icon: @image-url("icons/arrow-left.svg"); clicked => { Ui.act(Action.move-up); } }
+        if !Ui.destination-root : IconButton { accessible-label: "Parent folder"; icon: @image-url("icons/arrow-left.svg"); clicked => { Ui.act(Action.move-up); } }
         Label { text: Ui.destination; font-weight: 650; horizontal-stretch: 1; }
     }
     if !Ui.moving : FilledButton {
         height: 46px; text: Ui.copying ? "Copy here" : "Move here";
-        enabled: Ui.valid-destination && !Ui.busy;
-        clicked => { Ui.act(Action.move-here); }
+        enabled: Ui.valid-destination && !Ui.busy && (!Ui.copying || root.index-choice != IndexChoice.unanswered);
+        clicked => {
+            if !Ui.copying { Ui.act(Action.move-here); }
+            else if root.index-choice != IndexChoice.unanswered { Ui.copy-here(root.index-choice == IndexChoice.yes); }
+        }
     }
     if Ui.moving : OutlineButton { height: 46px; text: "Stop after current item"; clicked => { Ui.pause(); } }
     Rule { }
@@ -155,9 +163,14 @@ component FilePicker inherits VerticalLayout {
 component Upload inherits VerticalLayout {
     spacing: 14px;
     private property <bool> index;
-    Description { text: Ui.upload-name; color: Style.ink; font-size: 18px; font-weight: 600; wrap: char-wrap; }
-    Description { text: Ui.upload-size + "  ·  " + (Ui.folder-name != "" ? Ui.folder-name : "My files"); }
-    if Ui.upload-method != "" : HorizontalLayout {
+    Description {
+        text: Ui.upload-items.length + (Ui.upload-items.length == 1 ? " file to " : " files to ") + Ui.upload-destination;
+        color: Style.ink; font-size: 18px; font-weight: 600; wrap: char-wrap;
+    }
+    for item in Ui.upload-items : Description { text: item; wrap: char-wrap; }
+    if Ui.upload-rejected.length > 0 : Label { text: "Not included"; font-weight: 600; color: MaterialPalette.error; }
+    for reason in Ui.upload-rejected : Description { text: reason; wrap: char-wrap; }
+    if Ui.upload-eligible > 0 : HorizontalLayout {
         VerticalLayout {
             alignment: center;
             CheckBox {
@@ -166,13 +179,17 @@ component Upload inherits VerticalLayout {
                 checked-state-changed(state) => { root.index = state == CheckState.checked; }
             }
         }
-        Description { text: "Index for search and chat" + (Ui.upload-method == "ocr" ? " using image OCR" : ""); vertical-alignment: center; horizontal-stretch: 1; }
+        Description {
+            text: "Index for search and chat (" + Ui.upload-eligible + " eligible)";
+            vertical-alignment: center; horizontal-stretch: 1;
+        }
     }
-    if Ui.upload-method == "" : Description { text: "Indexing is unavailable for this file or server."; font-size: 14px; }
-    FilledButton {
-        height: 46px; text: "Upload file"; icon: @image-url("icons/upload.svg");
+    if Ui.upload-eligible == 0 && Ui.upload-items.length > 0 : Description { text: "Indexing is unavailable for these files or server."; font-size: 14px; }
+    if Ui.upload-items.length > 0 : FilledButton {
+        height: 46px; text: Ui.upload-items.length == 1 ? "Upload file" : "Upload files"; icon: @image-url("icons/upload.svg");
         clicked => { Ui.act(root.index ? Action.upload-indexed : Action.upload); }
     }
+    TextButton { text: "Cancel"; clicked => { Ui.dismiss(); } }
 }
 
 component TransferPanel inherits VerticalLayout {
@@ -251,7 +268,7 @@ export component Panels inherits Rectangle {
                 height: 44px; spacing: 8px;
                 Label { text: root.title; font-size: 21px; font-weight: 700; horizontal-stretch: 1; }
                 if Ui.busy && Ui.panel != Panel.transfer : CircularProgressIndicator { height: 40px; indeterminate: true; }
-                if !Ui.busy : IconButton { tooltip: "Close"; icon: @image-url("icons/x.svg"); clicked => { Ui.dismiss(); } }
+                if !Ui.busy : IconButton { accessible-label: "Close"; icon: @image-url("icons/x.svg"); clicked => { Ui.dismiss(); } }
             }
             view := ScrollView {
                 mouse-drag-pan-enabled: Ui.panel != Panel.preview;

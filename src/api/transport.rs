@@ -39,6 +39,17 @@ struct Grant {
     session: Session,
 }
 
+fn auth_action(password: &str, register: bool) -> Result<&'static str> {
+    if !register {
+        return Ok("login");
+    }
+    ensure!(
+        (12..=20).contains(&password.graphemes(true).take(21).count()),
+        "Password must be 12–20 characters."
+    );
+    Ok("register")
+}
+
 fn server_url(address: &str) -> Result<Url> {
     let address = address.trim();
     let invalid = "Enter a server address starting with https:// or http://";
@@ -231,13 +242,7 @@ impl Client {
             username: &'a str,
             password: &'a str,
         }
-        if register {
-            ensure!(
-                (12..=1024).contains(&password.graphemes(true).take(1025).count()),
-                "Password must be 12–1,024 characters."
-            );
-        }
-        let action = if register { "register" } else { "login" };
+        let action = auth_action(password, register)?;
         let grant = self.grant(action, &Credentials { username, password })?;
         self.session = Some(grant.session);
         Ok(grant.account)
@@ -307,6 +312,23 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_registration_limits_password_graphemes() {
+        for cluster in ["a", "e\u{301}", "\u{1f469}\u{200d}\u{1f4bb}"] {
+            assert!(auth_action(&cluster.repeat(11), true).is_err());
+            for length in [12, 20] {
+                assert_eq!(
+                    auth_action(&cluster.repeat(length), true).unwrap(),
+                    "register"
+                );
+            }
+            let legacy = cluster.repeat(21);
+            assert!(auth_action(&legacy, true).is_err());
+            assert_eq!(auth_action(&legacy, false).unwrap(), "login");
+        }
+        assert_eq!(auth_action(" 1234567890 ", true).unwrap(), "register");
+    }
 
     #[test]
     fn preserves_optional_error_code_separately_from_message() {

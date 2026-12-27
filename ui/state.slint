@@ -45,6 +45,8 @@ export global Ui {
     in property <Page> page;
     in-out property <Panel> panel;
     in property <string> folder-name;
+    in property <string> folder-id;
+    callback file-drop(data-transfer, string, bool) -> bool;
     in property <string> parent-name;
     in property <bool> nested;
     in property <[Entry]> entries;
@@ -81,9 +83,10 @@ export global Ui {
     in property <[SessionRow]> sessions;
     in-out property <string> revoke-id;
     in-out property <bool> resuming;
-    in property <string> upload-name;
-    in property <string> upload-size;
-    in property <string> upload-method;
+    in property <string> upload-destination;
+    in property <[string]> upload-items;
+    in property <[string]> upload-rejected;
+    in property <int> upload-eligible;
     in property <string> transfer-title;
     in property <string> progress-label;
     in property <float> progress;
@@ -91,7 +94,6 @@ export global Ui {
     in property <[FileMatches]> search-results;
     in property <string> last-query;
     in-out property <string> question;
-    in-out property <bool> limit-enabled;
     in-out property <int> limit-value: 5;
     in property <bool> has-more;
     in property <bool> restart-search;
@@ -101,10 +103,9 @@ export global Ui {
 
     callback connect(string, string, string, bool);
     callback perform(Action, string);
-    callback submit(string, bool, int);
-    public function set-limit(enabled: bool, value: int) {
-        if !self.busy {
-            self.limit-enabled = enabled;
+    callback submit(string, int);
+    public function set-limit(value: int) {
+        if !self.busy && value >= 1 && value <= 20 && value != self.limit-value {
             self.limit-value = value;
             if self.last-query != "" || self.restart-search { self.act(Action.reset-search); }
         }
@@ -122,10 +123,13 @@ export global Ui {
     callback extend-sweep(string);
     callback end-sweep(bool);
     callback row-pressed(string, bool, bool);
+    callback file-clicked(string, bool);
+    callback preview-file(string, int);
     callback mark-ids([string]);
     callback mark-all();
     pure callback marked(string, int) -> bool;
     callback batch(Batch);
+    callback copy-here(bool);
     pure callback drag-data(string, int) -> data-transfer;
     callback handle-drop(data-transfer, string, bool) -> bool;
     changed page => { if self.page != Page.files && self.page != Page.shared { self.mark-ids([]); } }

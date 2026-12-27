@@ -22,6 +22,7 @@ pub struct Source {
     path: PathBuf,
     pub name: String,
     pub size: u64,
+    modified: Option<std::time::SystemTime>,
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -49,24 +50,182 @@ impl Source {
             drop(path);
             mobile::pick()?
         };
-        let Some(path) = selection else {
-            return Ok(None);
-        };
+        selection.map(Self::from_selection).transpose()
+    }
+
+    pub(crate) fn dropped(path: PathBuf) -> Result<Self> {
+        // Mobile Sources own temporary picker copies and delete them on drop.
+        ensure!(
+            !cfg!(any(target_os = "android", target_os = "ios")),
+            "Use the file picker on mobile."
+        );
+        Self::from_selection(path)
+    }
+
+    fn from_selection(path: PathBuf) -> Result<Self> {
         let mut source = Self {
             path,
             name: String::new(),
             size: 0,
+            modified: None,
         };
-        let meta = fs::metadata(&source.path).context("Cannot open this file")?;
-        ensure!(meta.is_file(), "Choose a regular file, not a folder.");
-        source.size = meta.len();
-        source.name = source
-            .path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .context("Choose a file with a valid UTF-8 name.")?
+        source.name = basename(&source.path)
+            .context(
+                "Unsupported name. Use UTF-8, at most 255 bytes, without separators or controls.",
+            )?
             .to_owned();
-        Ok(Some(source))
+        let (_, meta) = readable_file(&source.path)
+            .map_err(|error| anyhow::anyhow!("{}: {error}", source.name))?;
+        ensure!(
+            i64::try_from(meta.len()).is_ok(),
+            "{}: File is too large.",
+            source.name
+        );
+        source.size = meta.len();
+        source.modified = meta.modified().ok();
+        Ok(source)
+    }
+
+    pub(crate) fn recheck(&self) -> Result<fs::File> {
+        let (file, meta) = readable_file(&self.path)?;
+        ensure!(
+            meta.len() == self.size && meta.modified().ok() == self.modified,
+            "The selected file changed. Choose it again."
+        );
+        Ok(file)
+    }
+}
+
+fn basename(path: &Path) -> Option<&str> {
+    path.file_name()?.to_str().filter(|name| {
+        !name.trim().is_empty()
+            && name.len() <= 255
+            && !name.contains(['/', '\\'])
+            && !name.chars().any(char::is_control)
+    })
+}
+
+fn readable_file(path: &Path) -> Result<(fs::File, fs::Metadata)> {
+    let meta = fs::symlink_metadata(path).context("File is missing or inaccessible.")?;
+    ensure!(
+        !meta.is_symlink(),
+        "Links, including broken links, cannot be uploaded."
+    );
+    ensure!(!meta.is_dir(), "Folders cannot be uploaded.");
+    ensure!(meta.is_file(), "Special files cannot be uploaded.");
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let file = options.open(path).context("Cannot read this file.")?;
+    let opened = file.metadata().context("Cannot inspect this file.")?;
+    ensure!(opened.is_file(), "Choose a regular file.");
+    Ok((file, opened))
+}
+
+pub(crate) fn validate_drop(paths: Vec<PathBuf>) -> (Vec<Source>, Vec<String>) {
+    let mut seen = std::collections::HashSet::new();
+    let mut sources = Vec::new();
+    let mut errors = Vec::new();
+    for path in paths {
+        if !seen.insert(path.clone()) {
+            let name = basename(&path).unwrap_or("Dropped item");
+            errors.push(format!("{name}: Duplicate path."));
+            continue;
+        }
+        match Source::dropped(path) {
+            Ok(source) => sources.push(source),
+            Err(error) => errors.push(error.to_string()),
+        }
+    }
+    (sources, errors)
+}
+
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod drop_tests {
+    use super::*;
+
+    #[test]
+    fn mixed_drop_keeps_distinct_files_and_reports_only_basenames() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let folder = root.join("folder");
+        fs::create_dir(&folder)?;
+        let first = root.join("two words ü.txt");
+        let second = folder.join("two words ü.txt");
+        fs::write(&first, [])?;
+        fs::write(&second, b"abc")?;
+        let (sources, errors) = validate_drop(vec![
+            first.clone(),
+            first.clone(),
+            folder,
+            root.join("missing"),
+            second.clone(),
+        ]);
+        assert_eq!(sources.len(), 2);
+        assert_eq!(sources[0].name, "two words ü.txt");
+        assert_eq!(sources[0].size, 0);
+        assert_eq!(sources[1].size, 3);
+        assert_eq!(errors.len(), 3);
+        assert!(errors[0].contains("Duplicate"));
+        assert!(errors[1].contains("Folders"));
+        assert!(errors[2].starts_with("missing:"));
+        assert!(!errors.join("").contains(root.to_string_lossy().as_ref()));
+        drop(sources);
+        assert_eq!(fs::metadata(first)?.len(), 0);
+        assert_eq!(fs::read(second)?, b"abc");
+        Ok(())
+    }
+
+    #[test]
+    fn upload_rechecks_size_and_existence() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("file");
+        fs::write(&path, b"abc")?;
+        let source = Source::dropped(path.clone())?;
+        source.recheck()?;
+        fs::write(&path, b"abcd")?;
+        assert!(source.recheck().is_err());
+        fs::remove_file(path)?;
+        assert!(source.recheck().is_err());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_special_files_links_and_unsafe_names() -> Result<()> {
+        use std::os::unix::{ffi::OsStrExt, fs::symlink, net::UnixListener};
+
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let file = root.join("file");
+        fs::write(&file, [])?;
+        let link = root.join("link");
+        symlink(&file, &link)?;
+        let broken = root.join("broken");
+        symlink(root.join("absent"), &broken)?;
+        let socket = root.join("socket");
+        let _listener = UnixListener::bind(&socket)?;
+        let invalid = root.join(std::ffi::OsStr::from_bytes(b"bad\xff"));
+        let control = root.join("bad\nname");
+        fs::write(&invalid, [])?;
+        fs::write(&control, [])?;
+        let (sources, errors) = validate_drop(vec![link, file, broken, socket, invalid, control]);
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].name, "file");
+        assert_eq!(errors.len(), 5);
+        assert!(errors[0].contains("Links") && errors[1].contains("Links"));
+        assert!(errors[2].contains("Special"));
+        assert!(!errors.join("").contains('\n'));
+        Ok(())
     }
 }
 
@@ -157,7 +316,7 @@ impl Transfer {
             !display.paused.load(Ordering::Relaxed)
         };
         match self {
-            Self::Upload(node, source) => api.upload(node, &source.path, progress),
+            Self::Upload(node, source) => api.upload(node, source.recheck()?, progress),
             Self::Download {
                 node,
                 directory,

@@ -5,9 +5,17 @@ import { Label, Small, Glyph, FileGlyph, HitArea, Rule, Description, Style, Page
 
 component FolderTarget inherits DropArea {
     in property <string> target;
-    can-drop(event) => { return Ui.handle-drop(event.data, root.target, false) ? DragAction.move : DragAction.none; }
-    dropped(event) => { return Ui.handle-drop(event.data, root.target, true) ? DragAction.move : DragAction.none; }
-    if self.has-drag && Ui.dragging : Rectangle {
+    in property <bool> upload;
+    in property <bool> move-target: true;
+    can-drop(event) => {
+        if root.upload && Ui.file-drop(event.data, root.target, false) { return DragAction.copy; }
+        return root.move-target && Ui.handle-drop(event.data, root.target, false) ? DragAction.move : DragAction.none;
+    }
+    dropped(event) => {
+        if root.upload && Ui.file-drop(event.data, root.target, true) { return DragAction.copy; }
+        return root.move-target && Ui.handle-drop(event.data, root.target, true) ? DragAction.move : DragAction.none;
+    }
+    if self.has-drag : Rectangle {
         border-width: 2px; border-color: Style.primary; border-radius: 8px;
         background: Style.primary.with-alpha(10%);
     }
@@ -31,18 +39,18 @@ component SelectionBar inherits VerticalLayout {
     in property <bool> narrow;
     HorizontalLayout {
         height: 48px;
-        IconButton { tooltip: "Clear selection"; icon: @image-url("icons/x.svg"); clicked => { Ui.mark-ids([]); } }
+        IconButton { accessible-label: "Clear selection"; icon: @image-url("icons/x.svg"); clicked => { Ui.mark-ids([]); } }
         Label { text: Ui.marked-count + " selected"; color: Style.primary; font-weight: 650; horizontal-stretch: 1; }
         if root.narrow : IconButton {
-            tooltip: "Select all"; icon: @image-url("icons/check.svg");
+            accessible-label: "Select all"; icon: @image-url("icons/check.svg");
             clicked => { Ui.mark-all(); }
         }
         if root.narrow : IconButton {
-            tooltip: "Search selected"; enabled: Ui.marked-count <= 100; icon: @image-url("icons/search.svg");
+            accessible-label: "Search selected"; enabled: Ui.marked-count <= 100; icon: @image-url("icons/search.svg");
             clicked => { Ui.batch(Batch.search); }
         }
         if root.narrow : IconButton {
-            tooltip: Ui.page == Page.files ? "Move" : "Make a copy";
+            accessible-label: Ui.page == Page.files ? "Move" : "Make a copy";
             enabled: Ui.page == Page.files ? Ui.can-move : Ui.can-copy;
             icon: @image-url("icons/folder-input.svg");
             clicked => { Ui.batch(Ui.page == Page.files ? Batch.move : Batch.copy); }
@@ -110,7 +118,7 @@ component FileRow inherits Rectangle {
                         alignment: center; spacing: 4px; horizontal-stretch: 1;
                         Label { text: root.item.name; font-weight: 550; }
                         if !root.wide : Small {
-                            text: (root.item.folder ? "Folder" : root.item.size) + "  ·  " +
+                            text: root.item.folder ? "Folder · " + root.item.size : root.item.size + "  ·  " +
                                 (root.item.index-label == "—" || root.item.index-label == "Not indexed" ? root.item.date :
                                 (root.width - root.handle-width < 370px ? "" : root.item.date + "  ·  ") + root.item.index-label);
                         }
@@ -161,7 +169,7 @@ component FileRow inherits Rectangle {
             }
         }
     }
-    FolderTarget { enabled: root.item.folder && root.item.owned; target: root.item.id; }
+    FolderTarget { enabled: root.item.folder && root.item.owned; target: root.item.id; upload: true; }
     changed marked => { check.check-state = root.marked ? CheckState.checked : CheckState.unchecked; }
     Rule { y: parent.height - self.height; }
 }
@@ -173,8 +181,10 @@ component FileToolbar inherits HorizontalLayout {
     filter := TextField {
         label: "Filter by name"; accessible-label: "Filter by name"; text <=> Ui.filter;
         horizontal-stretch: 1;
-        trailing-icon: Ui.filter == "" ? @image-url("icons/search.svg") : @image-url("icons/x.svg");
-        trailing-icon-clicked => { Ui.filter = ""; self.focus(); }
+    }
+    if Ui.filter != "" : IconButton {
+        width: 40px; accessible-label: "Clear filter"; icon: @image-url("icons/x.svg");
+        clicked => { Ui.filter = ""; filter.focus(); }
     }
     if Ui.page == Page.files : HorizontalLayout {
         padding-top: root.small ? 4px : 6px; padding-bottom: self.padding-top;
@@ -188,11 +198,11 @@ component FileToolbar inherits HorizontalLayout {
             clicked => { Ui.choose(false); }
         }
         if root.small : IconButton {
-            width: 48px; tooltip: "New folder"; icon: @image-url("icons/folder-plus.svg");
+            width: 48px; accessible-label: "New folder"; icon: @image-url("icons/folder-plus.svg");
             clicked => { Ui.show(Panel.folder); }
         }
         if root.small : FilledIconButton {
-            width: 48px; tooltip: "Upload"; icon: @image-url("icons/upload.svg");
+            width: 48px; accessible-label: "Upload"; icon: @image-url("icons/upload.svg");
             clicked => { Ui.choose(false); }
         }
     }
@@ -207,6 +217,7 @@ component FileList inherits Rectangle {
     private property <length> handle-width: !Ui.mobile && Ui.page == Page.files ? 32px : 0px;
     vertical-stretch: 1;
     clip: true;
+    FolderTarget { upload: true; move-target: false; target: Ui.folder-id; }
     list := ListView {
         mouse-drag-pan-enabled: false;
         horizontal-scrollbar-policy: always-off;
@@ -230,6 +241,20 @@ component FileList inherits Rectangle {
         private property <bool> range;
         private property <string> start-id;
         private property <int> endpoint: -1;
+        private property <bool> right;
+        private property <length> right-x;
+        private property <length> right-y;
+        private property <int> start-revision;
+        private property <int> click-revision;
+        private property <bool> previous-click;
+        private property <bool> repeat;
+        private property <bool> double;
+        function over-start() -> bool {
+            let i = root.row-at(self.mouse-y);
+            return self.mouse-x >= 0px && self.mouse-x < self.width &&
+                self.mouse-y >= 0px && self.mouse-y < self.height &&
+                i >= 0 && i < Ui.visible-entries.length && Ui.visible-entries[i].id == self.start-id;
+        }
         function update-range() {
             if Ui.sweeping && self.selecting {
                 let index = clamp(root.row-at(self.mouse-y), 0, Ui.visible-entries.length - 1);
@@ -239,31 +264,73 @@ component FileList inherits Rectangle {
                 }
             }
         }
+        // Slint sends the native double-click before the second left up.
+        // Consume it only after validating that release against the press.
+        double-clicked => { self.double = self.repeat; }
         pointer-event(e) => {
             if e.kind == PointerEventKind.cancel {
+                self.previous-click = false;
+                self.right = false;
                 Ui.end-sweep(false);
-            } else if e.button == PointerEventButton.left {
-                if e.kind == PointerEventKind.down {
-                    let i = root.row-at(self.mouse-y);
-                    if i >= 0 && i < Ui.visible-entries.length {
-                        focus.focus();
-                        self.start-id = Ui.visible-entries[i].id;
-                        self.toggle = e.modifiers.control || e.modifiers.meta;
-                        self.range = e.modifiers.shift;
-                        self.selecting = false;
-                        self.endpoint = -1;
-                        Ui.begin-sweep(self.start-id, self.toggle);
+            } else if e.kind == PointerEventKind.down {
+                self.repeat = self.previous-click && self.click-revision == Ui.revision;
+                self.previous-click = false;
+                self.double = false;
+                if Ui.sweeping || self.right {
+                    Ui.end-sweep(false);
+                    self.right = false;
+                    return;
+                }
+                let i = root.row-at(self.mouse-y);
+                if i < 0 || i >= Ui.visible-entries.length { return; }
+                focus.focus();
+                self.start-id = Ui.visible-entries[i].id;
+                self.start-revision = Ui.revision;
+                if e.button == PointerEventButton.right {
+                    self.right = true;
+                    self.right-x = self.mouse-x;
+                    self.right-y = self.mouse-y;
+                } else if e.button == PointerEventButton.left {
+                    self.toggle = e.modifiers.control || e.modifiers.meta;
+                    self.range = e.modifiers.shift;
+                    self.repeat = self.repeat && !e.modifiers.alt;
+                    self.selecting = false;
+                    self.endpoint = -1;
+                    Ui.begin-sweep(self.start-id, self.toggle);
+                }
+            } else if e.kind == PointerEventKind.up {
+                if e.button == PointerEventButton.right && self.right {
+                    self.right = false;
+                    if self.start-revision == Ui.revision && self.over-start() {
+                        Ui.perform(Action.details, self.start-id);
                     }
-                } else if e.kind == PointerEventKind.up && Ui.sweeping {
+                } else if e.button == PointerEventButton.left && Ui.sweeping {
                     self.update-range();
                     Ui.end-sweep(true);
-                    if !self.selecting && self.has-hover {
-                        Ui.row-pressed(self.start-id, self.toggle, self.range);
+                    if !self.selecting && self.start-revision == Ui.revision && self.over-start() {
+                        let item = Ui.visible-entries[root.row-at(self.mouse-y)];
+                        if item.folder || self.toggle || self.range {
+                            Ui.row-pressed(self.start-id, self.toggle, self.range);
+                        } else {
+                            let plain = !e.modifiers.control && !e.modifiers.meta && !e.modifiers.shift && !e.modifiers.alt;
+                            Ui.file-clicked(self.start-id, self.double && plain);
+                            self.previous-click = plain && !Ui.busy;
+                            self.click-revision = Ui.revision;
+                        }
                     }
                 }
             }
         }
+        changed enabled => {
+            if !self.enabled {
+                self.right = false;
+                self.previous-click = false;
+            }
+        }
         moved => {
+            if self.right && (abs(self.mouse-y - self.right-y) >= 5px || abs(self.mouse-x - self.right-x) >= 5px) {
+                self.right = false;
+            }
             if Ui.sweeping && self.pressed {
                 if abs(self.mouse-y - self.pressed-y) >= 5px || abs(self.mouse-x - self.pressed-x) >= 5px {
                     self.selecting = true;
@@ -326,7 +393,7 @@ export component Files inherits Rectangle {
         PageTitle {
             title: root.location;
             CopiesButton { }
-            IconButton { tooltip: "Refresh"; icon: @image-url("icons/refresh-cw.svg"); clicked => { Ui.act(Action.refresh); } }
+            IconButton { accessible-label: "Refresh"; icon: @image-url("icons/refresh-cw.svg"); clicked => { Ui.act(Action.refresh); } }
         }
         FileToolbar { small: !root.wide; }
         VerticalLayout {
@@ -348,6 +415,7 @@ export component Files inherits Rectangle {
             if Ui.visible-entries.length > 0 : FileList { wide: root.wide; full: root.full; }
             if Ui.visible-entries.length == 0 : Rectangle {
                 vertical-stretch: 1; clip: true;
+                FolderTarget { upload: true; move-target: false; target: Ui.folder-id; }
                 VerticalLayout {
                     x: 0px; y: 0px;
                     alignment: center; spacing: 10px;

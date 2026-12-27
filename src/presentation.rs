@@ -122,6 +122,11 @@ pub fn can_preview(node: &Node) -> bool {
 
 pub fn entry(node: Node, user: &str) -> Entry {
     let folder = node.kind == "folder";
+    let bytes = if folder {
+        node.folder_size_bytes
+    } else {
+        node.size
+    };
     let owned = node.owner_id == user;
     let extension = node
         .name
@@ -166,11 +171,14 @@ pub fn entry(node: Node, user: &str) -> Entry {
         owner: if owned {
             "You".into()
         } else {
-            node.owner_id.into()
+            node.owner_username
+                .as_deref()
+                .unwrap_or("Owner unavailable")
+                .into()
         },
         complete: node.complete,
         kind: kind.into(),
-        size: node.size.map_or_else(|| "—".into(), |n| size(n).into()),
+        size: bytes.map_or_else(|| "—".into(), |n| size(n).into()),
         date: timestamp(&node.created_at, "%b %-d, %Y"),
         timestamp: timestamp(&node.created_at, "%b %-d, %Y at %H:%M"),
         index_label: label.into(),
@@ -284,11 +292,39 @@ mod tests {
     use slint::Model;
 
     #[test]
+    fn folder_metadata_distinguishes_empty_from_unknown_and_preserves_ownership() {
+        let mut data = serde_json::json!({
+            "id": "folder", "owner_id": "id", "name": "Reports", "kind": "folder",
+            "complete": true, "created_at": "", "index_status": "disabled"
+        });
+        let legacy = entry(serde_json::from_value(data.clone()).unwrap(), "reader");
+        assert_eq!(legacy.size, "—");
+        assert_eq!(legacy.owner, "Owner unavailable");
+
+        data["owner_username"] = "reader".into();
+        data["folder_size_bytes"] = 0.into();
+        let mut folder: Node = serde_json::from_value(data).unwrap();
+        assert_eq!(folder.size, None);
+        let shared = entry(folder.clone(), "reader");
+        assert_eq!(shared.size, "0 B");
+        assert_eq!(shared.owner, "reader");
+        assert!(!shared.owned);
+
+        folder.folder_size_bytes = Some(3 << 40);
+        let owned = entry(folder, "id");
+        assert_eq!(owned.size, "3.0 TiB");
+        assert_eq!(owned.owner, "You");
+        assert!(owned.owned);
+    }
+
+    #[test]
     fn preview_is_independent_of_ownership_indexing_and_size() {
         let mut node = Node {
             id: "n".into(),
             name: "REPORT.Md".into(),
             owner_id: "other".into(),
+            owner_username: None,
+            folder_size_bytes: None,
             kind: "file".into(),
             size: Some(0),
             complete: true,
@@ -365,8 +401,13 @@ mod tests {
         assert_eq!(original.passages.row_data(20).unwrap().rank, "22");
         assert_eq!(groups.row_data(0).unwrap().identifier, "1");
         assert_eq!(groups.row_data(1).unwrap().identifier, "2");
-        groups.append((3..=25).map(|id| hit(id, id as u64 + 20)).collect());
-        assert_eq!(groups.row_count(), 25);
+        groups.append(vec![hit(2, 23), hit(1, 24)]);
+        assert_eq!(groups.row_count(), 2);
+        assert_eq!(original.passages.row_data(21).unwrap().rank, "24");
+        let second = groups.row_data(1).unwrap();
+        assert_eq!(second.passages.row_data(1).unwrap().rank, "23");
+        groups.append((3..=20).map(|id| hit(id, id as u64 + 22)).collect());
+        assert_eq!(groups.row_count(), 20);
     }
 
     #[test]
@@ -375,6 +416,8 @@ mod tests {
             id: "copy".into(),
             name: "notes (1).txt".into(),
             owner_id: "me".into(),
+            owner_username: None,
+            folder_size_bytes: None,
             kind: "file".into(),
             size: Some(12),
             complete: true,

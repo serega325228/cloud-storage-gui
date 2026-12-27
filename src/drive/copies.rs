@@ -213,6 +213,7 @@ impl Copies {
         Ok(Submission::new(CopyRequest::new(
             previous.node_ids,
             previous.parent_id,
+            previous.copy_index,
         )?))
     }
 
@@ -342,8 +343,10 @@ impl Drive {
         display: &Display,
         ids: Vec<String>,
         parent: Option<String>,
+        copy_index: bool,
     ) -> Result<()> {
-        self.submit_copy(display, Submission::new(CopyRequest::new(ids, parent)?))
+        let request = CopyRequest::new(ids, parent, copy_index)?;
+        self.submit_copy(display, Submission::new(request))
     }
 
     fn submit_copy(&mut self, display: &Display, submission: Submission) -> Result<()> {
@@ -365,6 +368,9 @@ impl Drive {
                 Some(StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED) => {
                     bail!(UNSUPPORTED)
                 }
+                Some(StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY) => bail!(
+                    "The server rejected the copy options. If it doesn’t support the search index choice, upgrade the server before copying."
+                ),
                 Some(StatusCode::CONFLICT) => bail!(
                     "The copy request conflicts with an earlier one. Check recent copies before trying again."
                 ),
@@ -515,7 +521,7 @@ mod tests {
 
     fn submission() -> Submission {
         Submission::new(
-            CopyRequest::new(vec!["b".into(), "a".into()], Some("folder".into())).unwrap(),
+            CopyRequest::new(vec!["b".into(), "a".into()], Some("folder".into()), false).unwrap(),
         )
     }
 
@@ -538,8 +544,10 @@ mod tests {
         let mut copies = Copies::default();
         let pending = submission();
         let id = pending.body.request_id.clone();
+        let sent = serde_json::to_vec(&pending.body).unwrap();
         copies.uncertain.push(pending);
         let replay = copies.retry(&id).unwrap();
+        assert_eq!(serde_json::to_vec(&replay.body).unwrap(), sent);
         assert_eq!(replay.body.request_id, id);
         assert_eq!(replay.body.node_ids, ["b", "a"]);
         assert_eq!(replay.body.parent_id.as_deref(), Some("folder"));
@@ -548,6 +556,7 @@ mod tests {
         copies.jobs.push(Tracked::new(failed, Some(replay.body)));
         let restart = copies.retry("server").unwrap();
         assert_ne!(restart.body.request_id, id);
+        assert!(!restart.body.copy_index);
         assert_eq!(restart.body.node_ids, ["b", "a"]);
         assert_eq!(restart.body.parent_id.as_deref(), Some("folder"));
         assert!(copies.retry("server").is_err());

@@ -45,7 +45,7 @@ component SearchResults inherits VerticalLayout {
             text: "Search again"; enabled: !Ui.busy;
             clicked => {
                 Ui.search-query = Ui.last-query;
-                Ui.submit(Ui.last-query, Ui.limit-enabled, Ui.limit-value);
+                Ui.submit(Ui.last-query, Ui.limit-value);
             }
         }
     }
@@ -112,7 +112,7 @@ component Composer inherits HorizontalLayout {
     in property <bool> chat;
     in-out property <string> draft;
     private property <bool> ready: !Ui.busy && root.draft != "";
-    function submit() { if root.ready { Ui.submit(root.draft, Ui.limit-enabled, Ui.limit-value); } }
+    function submit() { if root.ready { Ui.submit(root.draft, Ui.limit-value); } }
     TextField {
         text <=> root.draft;
         label: root.chat ? "Ask about your files" : "Search documents";
@@ -125,7 +125,7 @@ component Composer inherits HorizontalLayout {
         FilledIconButton {
             height: 48px; width: 48px;
             icon: root.chat ? @image-url("icons/send-horizontal.svg") : @image-url("icons/search.svg");
-            tooltip: root.chat ? "Send" : "Search contents"; enabled: root.ready;
+            accessible-label: root.chat ? "Send" : "Search contents"; enabled: root.ready;
             clicked => { root.submit(); }
         }
     }
@@ -133,24 +133,17 @@ component Composer inherits HorizontalLayout {
 
 component LimitControl inherits HorizontalLayout {
     height: 44px; spacing: 4px;
-    Small { text: "Source limit:"; horizontal-stretch: 1; }
-    if !Ui.limit-enabled : Label { text: "No limit"; font-size: 14px; }
-    if !Ui.limit-enabled : TextButton { text: "Set limit"; enabled: !Ui.busy; clicked => { Ui.set-limit(true, 5); } }
-    if Ui.limit-enabled : HorizontalLayout {
-        IconButton {
-            width: 40px; icon: @image-url("icons/minus.svg"); tooltip: "Fewer sources";
-            enabled: !Ui.busy && Ui.limit-value > 1; clicked => { Ui.set-limit(true, Ui.limit-value - 1); }
-        }
-        Label { text: Ui.limit-value + (Ui.limit-value == 1 ? " file" : " files"); font-size: 14px; width: 48px; horizontal-alignment: center; }
-        IconButton {
-            width: 40px; icon: @image-url("icons/plus.svg"); tooltip: "More sources";
-            enabled: !Ui.busy && Ui.limit-value < 20; clicked => { Ui.set-limit(true, Ui.limit-value + 1); }
-        }
-        HitArea {
-            width: 70px; label: "No limit"; enabled: !Ui.busy;
-            Label { text: parent.label; color: Style.primary; horizontal-alignment: center; font-weight: 600; font-size: 14px; }
-            clicked => { Ui.set-limit(false, 5); }
-        }
+    Small { text: "Maximum files:"; horizontal-stretch: 1; }
+    IconButton {
+        width: 44px; icon: @image-url("icons/minus.svg"); accessible-label: "Decrease maximum files";
+        enabled: !Ui.busy && Ui.limit-value > 1;
+        clicked => { Ui.set-limit(Ui.limit-value - 1); }
+    }
+    Label { text: Ui.limit-value; font-size: 14px; width: 24px; horizontal-alignment: center; }
+    IconButton {
+        width: 44px; icon: @image-url("icons/plus.svg"); accessible-label: "Increase maximum files";
+        enabled: !Ui.busy && Ui.limit-value < 20;
+        clicked => { Ui.set-limit(Ui.limit-value + 1); }
     }
 }
 
@@ -181,7 +174,7 @@ export component Research inherits Rectangle {
         spacing: Ui.compact ? 6px : 12px;
         PageTitle {
             title: root.chat ? "File chat" : "Content search";
-            if root.chat : IconButton { icon: @image-url("icons/list-restart.svg"); tooltip: "New chat"; clicked => { Ui.act(Action.new-chat); } }
+            if root.chat : IconButton { icon: @image-url("icons/list-restart.svg"); accessible-label: "New chat"; clicked => { Ui.act(Action.new-chat); } }
         }
         HorizontalLayout {
             height: 44px; spacing: 4px;
@@ -190,11 +183,11 @@ export component Research inherits Rectangle {
                 font-weight: 600; font-size: 14px; horizontal-stretch: 1;
             }
             if (root.chat ? Ui.scope : Ui.search-scope) != "" : IconButton {
-                tooltip: root.chat ? "Use all files" : "All indexed files"; icon: @image-url("icons/x.svg");
+                accessible-label: root.chat ? "Use all files" : "All indexed files"; icon: @image-url("icons/x.svg");
                 clicked => { Ui.act(Action.clear-scope); }
             }
             if !root.chat : TextButton { text: "Choose locations"; enabled: !Ui.busy; clicked => { Ui.act(Action.choose-scope); } }
-            if !root.narrow : LimitControl { width: Ui.limit-enabled ? 308px : 250px; }
+            if !root.narrow : LimitControl { width: 240px; }
         }
         if root.narrow : LimitControl { }
         if !root.chat : Composer { draft <=> Ui.search-query; }

@@ -1,11 +1,45 @@
-import { IconButton, TextButton, LinearProgressIndicator, MaterialPalette } from "@material";
+import { IconButton, TextButton, RadioButton, LinearProgressIndicator, MaterialPalette } from "@material";
 import { Action, Panel, Ui, CopyRow } from "state.slint";
 import { Style, Rule, Label, Description, Small, Glyph } from "common.slint";
+
+export enum IndexChoice { unanswered, yes, no }
+
+export component CopyIndexPicker inherits VerticalLayout {
+    in-out property <IndexChoice> choice;
+    question := Description {
+        text: "Copy existing search indexes?";
+        font-weight: 650;
+        color: Style.ink;
+    }
+    HorizontalLayout {
+        height: 44px;
+        accessible-role: radio-group;
+        accessible-label: question.text;
+        for answer in [IndexChoice.yes, IndexChoice.no] : HorizontalLayout {
+            RadioButton {
+                width: 40px;
+                accessible-label: caption.text;
+                enabled: !Ui.busy;
+                checked: root.choice == answer;
+                clicked => { if !Ui.busy { root.choice = answer; } }
+            }
+            caption := Label {
+                text: answer == IndexChoice.yes ? "Yes" : "No";
+                horizontal-stretch: 1;
+                TouchArea { enabled: !Ui.busy; clicked => { root.choice = answer; } }
+            }
+        }
+    }
+    Description {
+        text: "Yes copies available indexes independently. No copies only the files. You can index them later.";
+        font-size: 14px;
+    }
+}
 
 export component CopiesButton inherits HorizontalLayout {
     private property <string> caption: Ui.active-copies > 0 ? "Copies (" + Ui.active-copies + ")" : "Copies";
     if Ui.compact : IconButton {
-        width: 44px; tooltip: root.caption; icon: @image-url("icons/activity.svg");
+        width: 44px; accessible-label: root.caption; icon: @image-url("icons/activity.svg");
         has-error: Ui.copy-error != "" && Ui.copy-jobs.length > 0;
         clicked => { Ui.show(Panel.copies); }
     }
@@ -33,7 +67,7 @@ component CopyItem inherits VerticalLayout {
     if root.job.active : LinearProgressIndicator { progress: root.job.progress; }
     if root.job.detail != "" : Description { text: root.job.detail; font-size: 14px; }
     if root.job.retryable : Description {
-        text: "Retry uses the same folder. People with access there can see the copies.";
+        text: "Retry keeps the same folder and index choice. People with access there can see the copies.";
         font-size: 14px;
     }
     if root.job.cancelable || root.job.completed || root.job.retryable : HorizontalLayout {
@@ -62,7 +96,7 @@ export component CopyJobs inherits VerticalLayout {
             vertical-alignment: center; horizontal-stretch: 1;
         }
         IconButton {
-            tooltip: "Refresh copies"; icon: @image-url("icons/refresh-cw.svg"); enabled: !Ui.busy;
+            accessible-label: "Refresh copies"; icon: @image-url("icons/refresh-cw.svg"); enabled: !Ui.busy;
             clicked => { Ui.act(Action.refresh-copies); }
         }
     }
@@ -71,7 +105,7 @@ export component CopyJobs inherits VerticalLayout {
         text: "No recent copies. Choose Make a copy on an item in Shared with me.";
     }
     if Ui.copy-jobs.length > 0 : Description {
-        text: "Check each copy’s index status in Details. If indexing failed, retry it there without copying the file again.";
+        text: "Open Details to check each copy’s search index. You can index an unindexed file or retry a failed index there.";
         font-size: 14px;
     }
     for job in Ui.copy-jobs : CopyItem { job: job; }
