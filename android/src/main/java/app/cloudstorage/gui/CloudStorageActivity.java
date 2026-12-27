@@ -2,10 +2,13 @@ package app.cloudstorage.gui;
 
 import android.app.NativeActivity;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.PersistableBundle;
 import android.provider.OpenableColumns;
 
 import java.io.File;
@@ -21,6 +24,38 @@ public final class CloudStorageActivity extends NativeActivity {
     // Accessed only by the activity thread. The calling Rust worker waits for
     // the URI and performs the provider queries and streaming copies itself.
     private CompletableFuture<Uri> pending;
+
+    // Like choose(), this is called from the Rust worker, not the UI thread.
+    public boolean sendText(String text, boolean share) {
+        CompletableFuture<Boolean> result = new CompletableFuture<>();
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || !hasWindowFocus()) {
+                result.complete(false);
+                return;
+            }
+            try {
+                if (share) {
+                    Intent send = new Intent(Intent.ACTION_SEND)
+                        .setType("text/plain")
+                        .putExtra(Intent.EXTRA_TEXT, text);
+                    startActivity(Intent.createChooser(send, null));
+                } else {
+                    ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+                    ClipData data = ClipData.newPlainText("Cloud Storage", text);
+                    // Suppress previews of private messages and access URLs on Android 13+.
+                    PersistableBundle extras = new PersistableBundle();
+                    extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+                    data.getDescription().setExtras(extras);
+                    clipboard.setPrimaryClip(data);
+                }
+                result.complete(true);
+            } catch (RuntimeException error) {
+                // Includes rejected intents and binder size limits. Never log the payload.
+                result.complete(false);
+            }
+        });
+        return result.join();
+    }
 
     private Uri choose(Intent intent) {
         CompletableFuture<Uri> result = new CompletableFuture<>();

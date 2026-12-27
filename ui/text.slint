@@ -1,0 +1,116 @@
+import { TextButton } from "@material";
+import { Ui, Action, Panel, TextRange } from "state.slint";
+import { Description, Rule, Style } from "common.slint";
+
+// Keep the input itself in the pointer path: Slint owns hit testing, wrapping,
+// keyboard selection and scrolling the caret into the nearest scroll view.
+export component SelectableText inherits VerticalLayout {
+    in property <string> text;
+    in property <length> font-size: 15px;
+    in property <int> font-weight: 400;
+    in property <color> color: Style.ink;
+    in property <bool> message;
+    private property <bool> show-copy: Ui.mobile && input.has-selection && !touch.has-hover;
+    private property <bool> floating;
+    private property <length> cursor-y;
+    private property <TextRange> word;
+    private property <bool> extending;
+    min-width: 0px;
+    vertical-stretch: 0;
+
+    function copy-selection() {
+        if input.has-selection {
+            Ui.perform(Action.copy-text, Ui.selected-text(input.text, input.anchor-position-byte-offset, input.cursor-position-byte-offset));
+        }
+    }
+
+    // On touch, Slint sends an exit on lift or if a scroll takes the gesture.
+    // Read-only inputs do not activate the IME or its selection handles.
+    hold := Timer {
+        interval: 450ms; running: false;
+        triggered => {
+            self.stop();
+            if touch.has-hover && !Ui.busy {
+                root.word = Ui.word-at(input.text, input.cursor-position-byte-offset);
+                input.set-selection-offsets(root.word.start, root.word.end);
+                root.extending = true;
+            }
+        }
+    }
+    Rectangle {
+        height: input.preferred-height;
+        touch := TouchArea {
+            mouse-cursor: MouseCursor.text;
+            changed has-hover => {
+                if Ui.mobile && self.has-hover {
+                    hold.start();
+                } else {
+                    hold.stop();
+                    root.extending = false;
+                }
+            }
+            input := TextInput {
+                text: root.text;
+                font-size: root.font-size; font-weight: root.font-weight;
+                color: root.color;
+                selection-background-color: Style.primary;
+                selection-foreground-color: Style.paper;
+                wrap: word-wrap; single-line: false; read-only: true;
+                key-pressed(event) => {
+                    if (event.modifiers.control || event.modifiers.meta) && (event.text == "c" || event.text == "C") {
+                        root.copy-selection();
+                        return accept;
+                    }
+                    return reject;
+                }
+                changed height => { root.floating = self.height > 120px; }
+                cursor-position-changed(point) => {
+                    root.cursor-y = point.y;
+                    // Android ordinarily collapses the anchor on a one-finger drag.
+                    if root.extending && touch.has-hover {
+                        root.extending = false;
+                        if self.cursor-position-byte-offset < root.word.start {
+                            self.set-selection-offsets(root.word.end, self.cursor-position-byte-offset);
+                        } else {
+                            self.set-selection-offsets(root.word.start, max(root.word.end, self.cursor-position-byte-offset));
+                        }
+                        root.extending = true;
+                    }
+                }
+            }
+        }
+        if root.show-copy && root.floating : Rectangle {
+            x: parent.width - self.width;
+            y: root.cursor-y > 52px ? root.cursor-y - 48px : root.cursor-y + 24px;
+            width: 92px; height: 44px; border-radius: 22px;
+            background: Style.tint; border-width: 1px; border-color: Style.line;
+            TextButton { text: "Copy"; clicked => { root.copy-selection(); } }
+        }
+    }
+    if root.message || (root.show-copy && !root.floating) : HorizontalLayout {
+        height: 44px; alignment: end;
+        if root.show-copy && !root.floating : TextButton {
+            text: "Copy"; clicked => { root.copy-selection(); }
+        }
+        if root.message : TextButton {
+            text: "Copy message"; clicked => { Ui.perform(Action.copy-text, root.text); }
+        }
+    }
+}
+
+export component TextPreview inherits VerticalLayout {
+    spacing: 12px;
+    Description { text: Ui.selected.name; font-size: 18px; font-weight: 650; color: Style.ink; }
+    HorizontalLayout {
+        height: 44px;
+        Description { text: Ui.selected.size; horizontal-stretch: 1; vertical-alignment: center; }
+        TextButton {
+            text: "Download"; icon: @image-url("icons/download.svg");
+            clicked => { if Ui.mobile { Ui.act(Action.save); } else { Ui.show(Panel.save); } }
+        }
+    }
+    if Ui.preview-truncated : Description { text: "Preview truncated. Showing the first 256 KiB."; color: Style.primary; }
+    Rule { }
+    if Ui.preview-text == "" : Description { text: "This file is empty."; }
+    if Ui.preview-text != "" : SelectableText { text: Ui.preview-text; }
+}

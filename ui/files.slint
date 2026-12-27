@@ -1,35 +1,120 @@
-import { FilledButton, FilledIconButton, IconButton, OutlineButton, MaterialPalette, TextField, ListView } from "@material";
-import { Ui, Entry, Page, Panel, Action } from "state.slint";
+import { FilledButton, FilledIconButton, IconButton, OutlineButton, MaterialPalette, TextField, ListView, TextButton, CheckBox, CheckState } from "@material";
+import { Ui, Entry, Page, Panel, Action, Batch } from "state.slint";
+import { CopiesButton } from "copies.slint";
 import { Label, Small, Glyph, FileGlyph, HitArea, Rule, Description, Style, PageTitle } from "common.slint";
+
+component FolderTarget inherits DropArea {
+    in property <string> target;
+    can-drop(event) => { return Ui.handle-drop(event.data, root.target, false) ? DragAction.move : DragAction.none; }
+    dropped(event) => { return Ui.handle-drop(event.data, root.target, true) ? DragAction.move : DragAction.none; }
+    if self.has-drag && Ui.dragging : Rectangle {
+        border-width: 2px; border-color: Style.primary; border-radius: 8px;
+        background: Style.primary.with-alpha(10%);
+    }
+}
+
+component SelectionActions inherits HorizontalLayout {
+    alignment: end;
+    TextButton {
+        text: "Search selected"; enabled: Ui.marked-count <= 100;
+        clicked => { Ui.batch(Batch.search); }
+    }
+    if Ui.page == Page.files : TextButton {
+        text: "Move"; enabled: Ui.can-move; clicked => { Ui.batch(Batch.move); }
+    }
+    if Ui.page == Page.shared : TextButton {
+        text: "Make a copy"; enabled: Ui.can-copy; clicked => { Ui.batch(Batch.copy); }
+    }
+}
+
+component SelectionBar inherits VerticalLayout {
+    in property <bool> narrow;
+    HorizontalLayout {
+        height: 48px;
+        IconButton { tooltip: "Clear selection"; icon: @image-url("icons/x.svg"); clicked => { Ui.mark-ids([]); } }
+        Label { text: Ui.marked-count + " selected"; color: Style.primary; font-weight: 650; horizontal-stretch: 1; }
+        if root.narrow : TextButton { text: "Select all"; clicked => { Ui.mark-all(); } }
+        if !root.narrow : SelectionActions { }
+    }
+    if root.narrow : SelectionActions { height: 44px; }
+}
 
 component FileRow inherits Rectangle {
     in property <Entry> item;
     in property <bool> wide;
     in property <bool> full;
     height: root.wide ? 60px : 72px;
+    private property <bool> marked: Ui.marked(root.item.id, Ui.revision);
+    background: root.marked ? Style.tint : transparent;
     HorizontalLayout {
-        open-item := HitArea {
-            label: root.item.name;
+        VerticalLayout {
+            alignment: center;
+            check := CheckBox {
+                width: 48px; height: 48px; accessible-label: "Select " + root.item.name;
+                check-state: root.marked ? CheckState.checked : CheckState.unchecked;
+                checked-state-changed(state) => {
+                    if (state == CheckState.checked) != root.marked { Ui.row-pressed(root.item.id, true, false); }
+                }
+            }
+        }
+        drag := DragArea {
             horizontal-stretch: 1;
-            clicked => { Ui.perform(Action.open, root.item.id); }
-            HorizontalLayout {
-                padding-left: 8px; spacing: 14px;
-                FileGlyph { kind: root.item.kind; }
-                VerticalLayout {
-                    alignment: center; spacing: 4px; horizontal-stretch: 1;
-                    Label { text: root.item.name; font-weight: 550; }
-                    if !root.wide : Small {
-                        text: (root.item.folder ? "Folder" : root.item.size) + "  ·  " +
-                            (root.item.index-label == "—" || root.item.index-label == "Not indexed" ? root.item.date :
-                            (root.width < 345px ? "" : root.item.date + "  ·  ") + root.item.index-label);
+            enabled: !Ui.mobile && root.item.owned && root.item.complete && (!root.marked || Ui.can-move);
+            data: Ui.drag-data(root.item.id, Ui.revision);
+            allow-move: true;
+            drag-image: @image-url("icons/folder-input.svg");
+            changed dragging => { Ui.dragging = self.dragging; }
+            open-item := HitArea {
+                label: root.item.name;
+                private property <bool> toggle;
+                private property <bool> range;
+                private property <bool> held;
+                pointer-event(e) => {
+                    if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                        self.toggle = e.modifiers.control || e.modifiers.meta;
+                        self.range = e.modifiers.shift;
+                        self.held = false;
+                        if Ui.mobile { hold.start(); }
+                    } else if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                        hold.stop();
                     }
                 }
-                if root.full : Small { text: root.item.date; width: 130px; font-size: 14px; }
-                if root.wide : Small { text: root.item.size; width: 86px; font-size: 14px; }
-                if root.wide : Small {
-                    text: root.item.index-label; width: 100px; font-size: 14px;
-                    color: !root.item.complete || root.item.indexing == "failed" ? MaterialPalette.error :
-                        root.item.indexing == "ready" ? Style.success : Style.muted;
+                moved => {
+                    if abs(self.mouse-x - self.pressed-x) > 8px || abs(self.mouse-y - self.pressed-y) > 8px { hold.stop(); }
+                }
+                hold := Timer {
+                    running: false; interval: 500ms;
+                    triggered => {
+                        self.stop();
+                        if open-item.pressed {
+                            open-item.held = true;
+                            Ui.row-pressed(root.item.id, true, false);
+                        }
+                    }
+                }
+                clicked => {
+                    if !self.held { Ui.row-pressed(root.item.id, self.toggle, self.range); }
+                    self.held = false; self.toggle = false; self.range = false;
+                }
+                HorizontalLayout {
+                    spacing: root.width < 345px ? 8px : 14px;
+                    FileGlyph { kind: root.item.kind; }
+                    VerticalLayout {
+                        alignment: center; spacing: 4px; horizontal-stretch: 1;
+                        Label { text: root.item.name; font-weight: 550; }
+                        if !root.wide : Small {
+                            text: (root.item.folder ? "Folder" : root.item.size) + "  ·  " +
+                                (root.item.index-label == "—" || root.item.index-label == "Not indexed" ? root.item.date :
+                                (root.width < 345px ? "" : root.item.date + "  ·  ") + root.item.index-label);
+                        }
+                    }
+                    if root.full : Small { text: root.item.date; width: 130px; font-size: 14px; }
+                    if root.wide : Small { text: root.item.size; width: 86px; font-size: 14px; }
+                    if root.wide : Small {
+                        text: root.item.index-label; width: 100px; font-size: 14px;
+                        color: !root.item.complete || root.item.indexing == "failed" ? MaterialPalette.error :
+                            root.item.indexing == "ready" ? Style.success : Style.muted;
+                    }
                 }
             }
         }
@@ -43,6 +128,8 @@ component FileRow inherits Rectangle {
             }
         }
     }
+    FolderTarget { enabled: root.item.folder && root.item.owned; target: root.item.id; }
+    changed marked => { check.check-state = root.marked ? CheckState.checked : CheckState.unchecked; }
     Rule { y: parent.height - self.height; }
 }
 
@@ -81,32 +168,50 @@ component FileToolbar inherits HorizontalLayout {
 export component Files inherits Rectangle {
     private property <bool> wide: self.width >= 580px;
     private property <bool> full: self.width >= 740px;
-    private property <string> location: Ui.folder-name == "" ? (Ui.page == Page.files ? "My files" : "Shared with me") : Ui.folder-name;
+    private property <string> location: Ui.folder-name != "" ? Ui.folder-name :
+        Ui.page == Page.files ? "My files" : root.width < 350px ? "Shared" : "Shared with me";
     Timer {
-        running: Ui.indexing && !Ui.busy && Ui.panel == Panel.none && Ui.notice == "";
+        running: Ui.indexing && !Ui.busy && !Ui.dragging && Ui.panel == Panel.none && Ui.notice == "";
         interval: 4s;
         triggered => { Ui.act(Action.refresh); }
     }
     VerticalLayout {
         x: 0px; y: 0px;
         spacing: Ui.compact ? 12px : 20px;
-        if Ui.folder-name != "" : HitArea {
-            height: 40px; label: "Back to " + Ui.parent-name;
-            HorizontalLayout {
-                spacing: 8px;
-                Glyph { source: @image-url("icons/arrow-left.svg"); colorize: Style.primary; }
-                Label { text: Ui.parent-name; color: Style.primary; horizontal-stretch: 1; }
+        if Ui.folder-name != "" : HorizontalLayout {
+            height: 40px; spacing: 12px;
+            HitArea {
+                label: "Back to " + Ui.parent-name;
+                horizontal-stretch: 1;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Glyph { source: @image-url("icons/arrow-left.svg"); colorize: Style.primary; }
+                    Label { text: Ui.parent-name; color: Style.primary; horizontal-stretch: 1; }
+                }
+                clicked => { if Ui.marked-count > 0 { Ui.mark-ids([]); } else { Ui.act(Action.up); } }
+                FolderTarget { target: ".."; enabled: Ui.page == Page.files; }
             }
-            clicked => { Ui.act(Action.up); }
+            if Ui.nested && Ui.page == Page.files && !Ui.mobile : HitArea {
+                width: 106px; label: "My files";
+                Label { text: parent.label; color: Style.primary; }
+                clicked => { Ui.act(Action.files); }
+                FolderTarget { target: ""; }
+            }
         }
         PageTitle {
             title: root.location;
+            CopiesButton { }
             IconButton { tooltip: "Refresh"; icon: @image-url("icons/refresh-cw.svg"); clicked => { Ui.act(Action.refresh); } }
         }
         FileToolbar { small: !root.wide; }
         VerticalLayout {
-            HorizontalLayout {
-                height: 44px; padding-left: 8px; spacing: 14px;
+            if Ui.marked-count > 0 : SelectionBar { narrow: root.width < 480px; }
+            if Ui.marked-count == 0 : HorizontalLayout {
+                height: 48px; spacing: 14px;
+                CheckBox {
+                    width: 48px; enabled: Ui.visible-entries.length > 0; accessible-label: "Select all visible items";
+                    checked-state-changed(state) => { if state == CheckState.checked { Ui.mark-all(); } }
+                }
                 Small { text: "Name"; font-weight: 600; horizontal-stretch: 1; }
                 if root.full : Small { text: "Created"; font-weight: 600; width: 130px; }
                 if root.wide : Small { text: "Size"; font-weight: 600; width: 86px; }

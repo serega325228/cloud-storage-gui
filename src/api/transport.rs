@@ -91,6 +91,17 @@ fn transmit(request: RequestBuilder) -> Result<Response> {
     })
 }
 
+#[derive(Debug)]
+struct HttpFailure(StatusCode, String);
+
+impl std::fmt::Display for HttpFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.1)
+    }
+}
+
+impl std::error::Error for HttpFailure {}
+
 fn checked(response: Response) -> Result<Response> {
     #[derive(Deserialize)]
     struct Failure {
@@ -105,10 +116,11 @@ fn checked(response: Response) -> Result<Response> {
         bail!("The server redirected the request. Enter the final server address instead");
     }
     let body = BufReader::new(response.take(4096));
-    if let Ok(failure) = serde_json::from_reader::<_, Failure>(body) {
-        bail!("{}", failure.error);
-    }
-    bail!("Server returned {status}")
+    let message = serde_json::from_reader::<_, Failure>(body).map_or_else(
+        |_| format!("Server returned {status}"),
+        |failure| failure.error,
+    );
+    Err(HttpFailure(status, message).into())
 }
 
 fn decode<T: DeserializeOwned>(response: Response) -> Result<T> {
@@ -118,6 +130,10 @@ fn decode<T: DeserializeOwned>(response: Response) -> Result<T> {
 }
 
 impl Client {
+    pub(crate) fn status(error: &anyhow::Error) -> Option<StatusCode> {
+        error.downcast_ref::<HttpFailure>().map(|failure| failure.0)
+    }
+
     pub fn new(base: &str) -> Result<Self> {
         let base = server_url(base)?;
         let mut builder = HttpClient::builder()

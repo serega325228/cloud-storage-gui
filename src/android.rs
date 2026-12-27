@@ -40,6 +40,30 @@ fn with_activity<T>(call: impl FnOnce(&mut Env<'_>, &JObject<'static>) -> Result
     JavaVM::singleton()?.attach_current_thread(|env| call(env, activity.as_obj()))
 }
 
+fn send_text(text: &str, share: bool) -> Result<()> {
+    with_activity(|env, activity| {
+        let text = JString::from_str(env, text)?;
+        let sent = env
+            .call_method(
+                activity,
+                jni_str!("sendText"),
+                jni_sig!("(Ljava/lang/String;Z)Z"),
+                &[JValue::Object(text.as_ref()), JValue::Bool(share)],
+            )?
+            .z()?;
+        anyhow::ensure!(sent, "Android could not send text");
+        Ok(())
+    })
+}
+
+pub fn copy_text(text: &str) -> Result<()> {
+    send_text(text, false)
+}
+
+pub fn share_url(url: &str) -> Result<()> {
+    send_text(url, true)
+}
+
 pub fn cache_dir() -> Result<PathBuf> {
     with_activity(|env, activity| {
         let cache = env

@@ -1,0 +1,85 @@
+import { FilledButton, TextButton, IconButton } from "@material";
+import { Ui, Action, Location } from "state.slint";
+import { Style, Rule, Glyph, FileGlyph, Label, Description, Small, Command, HitArea } from "common.slint";
+
+component LocationRow inherits HorizontalLayout {
+    in property <Location> item;
+    in property <bool> review;
+    spacing: 4px;
+    VerticalLayout {
+        alignment: center;
+        if !root.review : IconButton {
+            width: 44px; height: 44px;
+            enabled: !Ui.busy;
+            tooltip: (root.item.marked ? "Unmark " : "Mark ") + root.item.name;
+            icon: root.item.marked ? @image-url("icons/check.svg") : @image-url("icons/plus.svg");
+            accessible-checkable: true; accessible-checked: root.item.marked;
+            clicked => { Ui.perform(Action.scope-toggle, root.item.id); }
+        }
+        if root.review : FileGlyph { kind: root.item.folder ? "folder" : "file"; side: 22px; }
+    }
+    details := HitArea {
+        horizontal-stretch: 1;
+        enabled: !root.review && !Ui.busy;
+        transparent-background: root.review;
+        label: (root.review ? "" : root.item.folder ? "Open " : root.item.marked ? "Unmark " : "Mark ") + root.item.name;
+        height: max(48px, content.preferred-height);
+        content := HorizontalLayout {
+            padding: 6px; spacing: 8px;
+            if !root.review : FileGlyph { kind: root.item.folder ? "folder" : "file"; side: 21px; }
+            VerticalLayout {
+                horizontal-stretch: 1; alignment: center; spacing: 2px;
+                Description {
+                    text: root.item.name; wrap: char-wrap; font-weight: 550;
+                    color: root.item.marked && !root.review ? Style.primary : Style.ink;
+                }
+                if root.review || root.item.detail != Ui.scope-path : Description {
+                    text: root.item.detail; font-size: 13px;
+                }
+            }
+            if !root.review && root.item.folder : Glyph { side: 18px; source: @image-url("icons/chevron-right.svg"); }
+        }
+        clicked => { Ui.perform(root.item.folder ? Action.scope-open : Action.scope-toggle, root.item.id); }
+    }
+    if root.review : VerticalLayout {
+        alignment: center;
+        IconButton {
+            width: 44px; height: 44px; tooltip: "Remove " + root.item.name;
+            icon: @image-url("icons/x.svg"); enabled: !Ui.busy;
+            clicked => { Ui.perform(Action.scope-remove, root.item.id); }
+        }
+    }
+}
+
+export component ScopePicker inherits VerticalLayout {
+    private property <int> count: Ui.scope-chosen.length;
+    spacing: 6px;
+    Description { text: "Choose up to 100 locations. Folders include indexed files in all subfolders."; font-size: 14px; }
+    HorizontalLayout {
+        height: 44px; spacing: 8px;
+        TextButton { text: "Cancel"; enabled: !Ui.busy; clicked => { Ui.dismiss(); } }
+        FilledButton {
+            text: "Apply (" + root.count + ")"; enabled: !Ui.busy && root.count > 0;
+            clicked => { Ui.act(Action.scope-apply); }
+        }
+    }
+    Rule { }
+    if Ui.scope-path == "" : VerticalLayout {
+        Command { label: "My files"; arrow: true; icon: @image-url("icons/hard-drive.svg"); clicked => { Ui.act(Action.scope-files); } }
+        Command { label: "Shared with me"; arrow: true; icon: @image-url("icons/users.svg"); clicked => { Ui.act(Action.scope-shared); } }
+        if root.count > 0 : Rule { }
+        if root.count > 0 : Label { text: "Chosen locations"; font-weight: 650; height: 38px; }
+        for row in Ui.scope-chosen : LocationRow { item: row; review: true; }
+    }
+    if Ui.scope-path != "" : VerticalLayout {
+        HorizontalLayout {
+            height: 44px;
+            IconButton { tooltip: "Back"; icon: @image-url("icons/arrow-left.svg"); clicked => { Ui.act(Action.scope-up); } }
+            Rectangle { horizontal-stretch: 1; }
+            TextButton { text: "Chosen (" + root.count + ")"; clicked => { Ui.act(Action.scope-home); } }
+        }
+        Description { text: Ui.scope-path; color: Style.ink; font-weight: 650; }
+        if Ui.scope-rows.length == 0 : Small { text: "No files or folders here."; height: 48px; }
+        for row in Ui.scope-rows : LocationRow { item: row; }
+    }
+}

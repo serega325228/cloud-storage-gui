@@ -8,15 +8,17 @@ use std::{
 };
 
 use anyhow::{Result, ensure};
-use slint::{ComponentHandle, ModelExt, ModelRc, VecModel};
+use slint::{ComponentHandle, ModelRc, VecModel};
 
 #[cfg(target_os = "android")]
 mod android;
 mod api;
+mod clipboard;
 mod drive;
 #[cfg(target_os = "ios")]
 mod ios;
 mod presentation;
+mod selection;
 mod transfer;
 
 slint::include_modules!();
@@ -29,6 +31,8 @@ enum Request {
         register: bool,
     },
     Perform(Action, String),
+    Batch(Batch, Vec<String>, Option<String>),
+    CreateLink(i32, String),
     Submit(String, u8),
 }
 
@@ -62,8 +66,30 @@ impl Display {
             ui.set_filter(Default::default());
             ui.set_folder_name(Default::default());
             ui.set_parent_name(Default::default());
+            ui.set_nested(false);
+            ui.set_dragging(false);
+            ui.set_limit(5);
+            ui.set_resuming(false);
+            ui.set_copying(false);
+            ui.set_valid_destination(false);
+            ui.set_destination_root(false);
             ui.set_entries(ModelRc::default());
             ui.set_visible_entries(ModelRc::default());
+            ui.invoke_mark_ids(Default::default());
+            ui.set_copy_jobs(ModelRc::default());
+            ui.set_copy_error(Default::default());
+            ui.set_active_copies(0);
+            ui.set_link_url(Default::default());
+            ui.set_link_rows(ModelRc::default());
+            ui.set_links_stale(false);
+            ui.set_source_count(0);
+            ui.set_moving(false);
+            drive::text::clear_preview(&ui);
+            ui.set_progress_label(Default::default());
+            ui.set_progress(0.);
+            ui.set_upload_method(Default::default());
+            ui.set_upload_size(Default::default());
+            ui.set_notice(Default::default());
             ui.set_indexing(false);
             ui.set_selected(Entry::default());
             ui.set_sessions(ModelRc::default());
@@ -82,7 +108,30 @@ impl Display {
 // updates cross back into the event loop; pickers, hashing and HTTP never do.
 fn worker(rx: mpsc::Receiver<Request>, display: Display) {
     let mut drive: Option<drive::Drive> = None;
-    for request in rx {
+    loop {
+        let request = match drive.as_ref().and_then(drive::Drive::copy_timeout) {
+            Some(wait) => match rx.recv_timeout(wait) {
+                Ok(request) => request,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let active = drive.as_mut().unwrap();
+                    active.poll_copies(&display);
+                    if !active.api.signed_in() {
+                        drive = None;
+                        display.clear();
+                        display.update(|ui| {
+                            ui.set_error(true);
+                            ui.set_notice("Your session ended. Sign in again.".into());
+                        });
+                    }
+                    continue;
+                }
+            },
+            None => match rx.recv() {
+                Ok(request) => request,
+                Err(_) => return,
+            },
+        };
         let result = (|| -> Result<()> {
             match request {
                 Request::Connect {
@@ -133,6 +182,12 @@ fn worker(rx: mpsc::Receiver<Request>, display: Display) {
                         }
                         Request::Perform(action, value) => active.perform(action, value, &display),
                         Request::Submit(query, limit) => active.submit(query, limit, &display),
+                        Request::Batch(operation, ids, target) => {
+                            active.batch(&display, operation, ids, target)
+                        }
+                        Request::CreateLink(days, password) => {
+                            active.create_link(&display, days, password)
+                        }
                         Request::Connect { .. } => unreachable!(),
                     }
                 }
@@ -199,6 +254,13 @@ pub fn run() -> Result<(), slint::PlatformError> {
             ui.set_notice("The connection worker stopped. Restart the app.".into());
         }
     };
+    selection::bind(&window, send.clone());
+    ui.on_word_at(clipboard::word_at);
+    ui.on_selected_text(clipboard::selected_text);
+    let weak = window.as_weak();
+    ui.on_clear_preview(move || drive::text::clear_preview(&weak.unwrap().global::<Ui>()));
+    let create = send.clone();
+    ui.on_create_link(move |days, password| create(Request::CreateLink(days, password.into())));
     let connect = send.clone();
     ui.on_connect(move |server, name, password, register| {
         connect(Request::Connect {
@@ -215,18 +277,6 @@ pub fn run() -> Result<(), slint::PlatformError> {
     });
     let stop = paused.clone();
     ui.on_pause(move || stop.store(true, Ordering::Relaxed));
-    let weak = window.as_weak();
-    ui.on_find(move |filter| {
-        let app = weak.unwrap();
-        let ui = app.global::<Ui>();
-        let rows = ui.get_entries();
-        let term = filter.trim().to_lowercase();
-        ui.set_visible_entries(if term.is_empty() {
-            rows
-        } else {
-            ModelRc::new(rows.filter(move |row| row.name.to_lowercase().contains(&term)))
-        });
-    });
     let result = window.run();
     paused.store(true, Ordering::Relaxed);
     result

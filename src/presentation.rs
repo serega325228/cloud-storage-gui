@@ -39,6 +39,85 @@ pub fn can_index(node: &Node) -> bool {
         )
 }
 
+pub fn can_preview(node: &Node) -> bool {
+    if !node.complete || node.kind != "file" || node.size.is_none() {
+        return false;
+    }
+    let extension = node
+        .name
+        .rsplit_once('.')
+        .map_or(node.name.as_str(), |(_, ext)| ext);
+    const TEXT: &[&str] = &[
+        "txt",
+        "md",
+        "markdown",
+        "mdx",
+        "rst",
+        "csv",
+        "tsv",
+        "json",
+        "jsonl",
+        "ndjson",
+        "yaml",
+        "yml",
+        "toml",
+        "xml",
+        "html",
+        "htm",
+        "svg",
+        "log",
+        "ini",
+        "cfg",
+        "conf",
+        "rs",
+        "js",
+        "mjs",
+        "cjs",
+        "ts",
+        "tsx",
+        "jsx",
+        "css",
+        "scss",
+        "py",
+        "go",
+        "java",
+        "kt",
+        "kts",
+        "swift",
+        "m",
+        "mm",
+        "c",
+        "cc",
+        "cpp",
+        "cxx",
+        "h",
+        "hpp",
+        "cs",
+        "fs",
+        "rb",
+        "php",
+        "sh",
+        "bash",
+        "zsh",
+        "ps1",
+        "lua",
+        "sql",
+        "r",
+        "dart",
+        "scala",
+        "pl",
+        "vue",
+        "svelte",
+        "slint",
+        "diff",
+        "patch",
+        "makefile",
+        "dockerfile",
+        "readme",
+    ];
+    TEXT.iter().any(|ext| extension.eq_ignore_ascii_case(ext))
+}
+
 pub fn entry(node: Node, user: &str) -> Entry {
     let folder = node.kind == "folder";
     let owned = node.owner_id == user;
@@ -77,6 +156,7 @@ pub fn entry(node: Node, user: &str) -> Entry {
     };
     Entry {
         can_index: owned && can_index(&node),
+        can_preview: can_preview(&node),
         id: node.id.into(),
         name: node.name.into(),
         folder,
@@ -140,6 +220,38 @@ pub fn citations(hits: Vec<Hit>) -> ModelRc<Citation> {
 mod tests {
     use super::*;
     use slint::Model;
+
+    #[test]
+    fn preview_is_independent_of_ownership_indexing_and_size() {
+        let mut node = Node {
+            id: "n".into(),
+            name: "REPORT.Md".into(),
+            owner_id: "other".into(),
+            kind: "file".into(),
+            size: Some(0),
+            complete: true,
+            parent_id: None,
+            created_at: String::new(),
+            index_status: String::new(),
+            index_method: None,
+            index_error: None,
+        };
+        let row = entry(node.clone(), "reader");
+        assert!(row.can_preview && !row.owned && !row.can_index);
+        node.size = Some(2_000_000);
+        for name in ["index.HTML", "main.Cpp", "daily.TsV", "readme.txt"] {
+            node.name = name.into();
+            assert!(can_preview(&node));
+        }
+        node.complete = false;
+        assert!(!can_preview(&node));
+        node.complete = true;
+        node.kind = "folder".into();
+        assert!(!can_preview(&node));
+        node.kind = "file".into();
+        node.name = "report.md.zip".into();
+        assert!(!can_preview(&node));
+    }
 
     #[test]
     fn search_groups_interleaved_passages_by_id_not_filename() {

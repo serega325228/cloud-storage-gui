@@ -8,11 +8,29 @@ use tempfile::{TempPath, tempdir_in};
 
 unsafe extern "C" {
     fn cs_cache_directory() -> *mut c_char;
+    fn cs_send_text(bytes: *const u8, len: usize, share: c_int) -> c_int;
     fn cs_document_picker(export_path: *const c_char, imported_path: *mut *mut c_char) -> c_int;
     fn free(ptr: *mut c_void);
 }
 
-// Both native entry points return file-system representations allocated with strdup.
+pub fn copy_text(text: &str) -> Result<()> {
+    // The main queue copies the UTF-8 bytes before returning to this worker.
+    ensure!(
+        unsafe { cs_send_text(text.as_ptr(), text.len(), 0) } != 0,
+        "Clipboard unavailable"
+    );
+    Ok(())
+}
+
+pub fn share_url(url: &str) -> Result<()> {
+    ensure!(
+        unsafe { cs_send_text(url.as_ptr(), url.len(), 1) } != 0,
+        "Sharing unavailable"
+    );
+    Ok(())
+}
+
+// The document picker and cache directory return paths allocated with strdup.
 unsafe fn take_path(raw: *mut c_char) -> Result<PathBuf> {
     ensure!(!raw.is_null(), "iOS could not provide a local file path");
     let path = PathBuf::from(OsStr::from_bytes(unsafe { CStr::from_ptr(raw) }.to_bytes()));

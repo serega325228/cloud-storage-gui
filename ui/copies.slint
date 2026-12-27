@@ -1,0 +1,78 @@
+import { IconButton, TextButton, LinearProgressIndicator, MaterialPalette } from "@material";
+import { Action, Panel, Ui, CopyRow } from "state.slint";
+import { Style, Rule, Label, Description, Small, Glyph } from "common.slint";
+
+export component CopiesButton inherits HorizontalLayout {
+    private property <string> caption: Ui.active-copies > 0 ? "Copies (" + Ui.active-copies + ")" : "Copies";
+    if Ui.compact : IconButton {
+        width: 44px; tooltip: root.caption; icon: @image-url("icons/activity.svg");
+        has-error: Ui.copy-error != "" && Ui.copy-jobs.length > 0;
+        clicked => { Ui.show(Panel.copies); }
+    }
+    if !Ui.compact : TextButton {
+        text: root.caption; icon: @image-url("icons/activity.svg");
+        clicked => { Ui.show(Panel.copies); }
+    }
+}
+
+component CopyItem inherits VerticalLayout {
+    in property <CopyRow> job;
+    spacing: 8px;
+    Rule { }
+    HorizontalLayout {
+        spacing: 8px; padding-top: 6px;
+        Glyph {
+            side: 18px;
+            source: root.job.completed ? @image-url("icons/check.svg") : root.job.failed ? @image-url("icons/alert-circle.svg") :
+                root.job.active ? @image-url("icons/activity.svg") : @image-url("icons/x.svg");
+            colorize: root.job.completed ? Style.success : root.job.failed ? MaterialPalette.error : root.job.active ? Style.primary : Style.muted;
+        }
+        Label { text: root.job.title; font-weight: 650; horizontal-stretch: 1; }
+        Small { text: root.job.count; }
+    }
+    if root.job.active : LinearProgressIndicator { progress: root.job.progress; }
+    if root.job.detail != "" : Description { text: root.job.detail; font-size: 14px; }
+    if root.job.retryable : Description {
+        text: "Retry uses the same folder. People with access there can see the copies.";
+        font-size: 14px;
+    }
+    if root.job.cancelable || root.job.completed || root.job.retryable : HorizontalLayout {
+        alignment: end;
+        if root.job.cancelable : TextButton {
+            text: "Cancel copy"; enabled: !Ui.busy;
+            clicked => { Ui.perform(Action.cancel-copy, root.job.id); }
+        }
+        if root.job.completed : TextButton {
+            text: "Show in My files"; icon: @image-url("icons/folder-open.svg"); enabled: !Ui.busy;
+            clicked => { Ui.perform(Action.show-copy, root.job.id); }
+        }
+        if root.job.retryable : TextButton {
+            text: "Retry"; icon: @image-url("icons/rotate-ccw.svg"); enabled: !Ui.busy;
+            clicked => { Ui.perform(Action.retry-copy, root.job.id); }
+        }
+    }
+}
+
+export component CopyJobs inherits VerticalLayout {
+    spacing: 12px;
+    HorizontalLayout {
+        spacing: 8px;
+        Description {
+            text: Ui.active-copies > 0 ? "You can keep browsing while copies run." : "Recent copies";
+            vertical-alignment: center; horizontal-stretch: 1;
+        }
+        IconButton {
+            tooltip: "Refresh copies"; icon: @image-url("icons/refresh-cw.svg"); enabled: !Ui.busy;
+            clicked => { Ui.act(Action.refresh-copies); }
+        }
+    }
+    if Ui.copy-error != "" : Description { text: Ui.copy-error; color: MaterialPalette.error; }
+    if Ui.copy-jobs.length == 0 && Ui.copy-error == "" : Description {
+        text: "No recent copies. Choose Make a copy on an item in Shared with me.";
+    }
+    if Ui.copy-jobs.length > 0 : Description {
+        text: "New copies aren’t indexed. Open Details on a copied file to index it for search and chat.";
+        font-size: 14px;
+    }
+    for job in Ui.copy-jobs : CopyItem { job: job; }
+}

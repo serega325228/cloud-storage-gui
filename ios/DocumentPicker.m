@@ -3,6 +3,51 @@
 #import <dispatch/dispatch.h>
 #include <string.h>
 
+static UIViewController *activeRoot(void) {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if ([scene isKindOfClass:UIWindowScene.class] &&
+            [scene.session.role isEqualToString:UIWindowSceneSessionRoleApplication] &&
+            scene.activationState == UISceneActivationStateForegroundActive) {
+            UIViewController *root = ((UIWindowScene *)scene).keyWindow.rootViewController;
+            if (root.viewIfLoaded.window && !root.presentedViewController) return root;
+        }
+    }
+    return nil;
+}
+
+// The Rust worker waits for presentation, not for the recipient to finish sharing.
+int cs_send_text(const unsigned char *bytes, size_t length, int share) {
+    @autoreleasepool {
+        if (NSThread.isMainThread) return 0;
+        NSString *text = [[NSString alloc] initWithBytes:bytes length:length
+                                                 encoding:NSUTF8StringEncoding];
+        if (!text) return 0;
+        __block BOOL sent = NO;
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            UIViewController *root = activeRoot();
+            if (!root) return;
+            if (!share) {
+                UIPasteboard *clipboard = UIPasteboard.generalPasteboard;
+                NSInteger previous = clipboard.changeCount;
+                clipboard.string = text;
+                sent = clipboard.changeCount != previous;
+                return;
+            }
+            NSURL *url = [NSURL URLWithString:text];
+            if (!url) return;
+            UIActivityViewController *sheet = [[UIActivityViewController alloc]
+                initWithActivityItems:@[url] applicationActivities:nil];
+            // UIKit requires an anchor on iPad.
+            sheet.popoverPresentationController.sourceView = root.view;
+            sheet.popoverPresentationController.sourceRect = CGRectMake(
+                CGRectGetMidX(root.view.bounds), CGRectGetMaxY(root.view.bounds) - 1, 1, 1);
+            [root presentViewController:sheet animated:YES completion:nil];
+            sent = sheet.presentingViewController != nil;
+        });
+        return sent;
+    }
+}
+
 // UIKit holds its delegates weakly. The waiting worker owns this request until
 // the main queue signals completion; it never owns a view controller.
 @interface CSStoragePicker : NSObject <UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate>
@@ -33,16 +78,8 @@
 }
 
 - (BOOL)presentForExport:(NSURL *)source {
-    UIViewController *root = nil;
-    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-        if ([scene isKindOfClass:UIWindowScene.class] &&
-            [scene.session.role isEqualToString:UIWindowSceneSessionRoleApplication] &&
-            scene.activationState == UISceneActivationStateForegroundActive) {
-            root = ((UIWindowScene *)scene).keyWindow.rootViewController;
-            break;
-        }
-    }
-    if (!root.viewIfLoaded.window || root.presentedViewController) return NO;
+    UIViewController *root = activeRoot();
+    if (!root) return NO;
 
     UIDocumentPickerViewController *picker = source
         ? [[UIDocumentPickerViewController alloc] initForExportingURLs:@[source] asCopy:YES]

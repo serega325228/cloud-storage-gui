@@ -1,5 +1,9 @@
 import { ScrollView, TextField, IconButton, FilledButton, OutlineButton, TextButton, CheckBox, CheckState, LinearProgressIndicator, CircularProgressIndicator, MaterialPalette } from "@material";
 import { Ui, Action, Panel } from "state.slint";
+import { TextPreview } from "text.slint";
+import { ScopePicker } from "scope.slint";
+import { CopyJobs } from "copies.slint";
+import { Links, SharingTabs } from "links.slint";
 import { Style, Rule, Glyph, Label, Description, Small, Command, FileGlyph, HitArea, Notice } from "common.slint";
 
 component FileActions inherits VerticalLayout {
@@ -22,6 +26,12 @@ component FileActions inherits VerticalLayout {
     if Ui.selected.index-error != "" : Description { text: Ui.selected.index-error; color: MaterialPalette.error; }
     Rectangle { height: 6px; }
     Rule { }
+    if Ui.selected.can-preview : Command {
+        label: "Preview"; icon: @image-url("icons/eye.svg"); clicked => { Ui.act(Action.preview); }
+    }
+    if !Ui.selected.owned && Ui.selected.complete : Command {
+        label: "Make a copy"; icon: @image-url("icons/folder-input.svg"); clicked => { Ui.act(Action.copy); }
+    }
     if !Ui.selected.folder && Ui.selected.complete : Command {
         label: "Download"; icon: @image-url("icons/download.svg");
         clicked => { if Ui.mobile { Ui.act(Action.save); } else { Ui.show(Panel.save); } }
@@ -46,7 +56,7 @@ component FileActions inherits VerticalLayout {
     if Ui.selected.owned : VerticalLayout {
         spacing: 4px;
         Command { label: "Rename"; icon: @image-url("icons/pencil.svg"); clicked => { Ui.show(Panel.rename); } }
-        Command { label: "Move"; icon: @image-url("icons/folder-input.svg"); arrow: true; clicked => { Ui.act(Action.move); } }
+        if Ui.selected.complete : Command { label: "Move"; icon: @image-url("icons/folder-input.svg"); arrow: true; clicked => { Ui.act(Action.move); } }
         Rule { }
         Command { label: "Delete"; icon: @image-url("icons/trash-2.svg"); danger: true; clicked => { Ui.show(Panel.remove); } }
     }
@@ -70,23 +80,34 @@ component NameEditor inherits VerticalLayout {
 
 component MovePicker inherits VerticalLayout {
     spacing: 8px;
-    Description { text: "Choose a destination for “" + Ui.selected.name + "”."; }
+    Description {
+        text: (Ui.copying ? "Make independent copies of " : "Move ") + Ui.source-count +
+            (Ui.source-count == 1 ? " item. " : " items. ") +
+            (Ui.copying ? "Copies start unindexed. People with access to this folder may see them." :
+                "Moving can change inherited sharing. Items move one at a time.");
+    }
     HorizontalLayout {
         height: 48px; spacing: 6px;
         if !Ui.destination-root : IconButton { tooltip: "Parent folder"; icon: @image-url("icons/arrow-left.svg"); clicked => { Ui.act(Action.move-up); } }
         Label { text: Ui.destination; font-weight: 650; horizontal-stretch: 1; }
     }
+    if !Ui.moving : FilledButton {
+        height: 46px; text: Ui.copying ? "Copy here" : "Move here";
+        enabled: Ui.valid-destination && !Ui.busy;
+        clicked => { Ui.act(Action.move-here); }
+    }
+    if Ui.moving : OutlineButton { height: 46px; text: "Stop after current item"; clicked => { Ui.pause(); } }
     Rule { }
     if Ui.destinations.length == 0 : Small { text: "No subfolders"; height: 48px; }
     for folder in Ui.destinations : Command {
         label: folder.name; icon: @image-url("icons/folder.svg"); arrow: true;
         clicked => { Ui.perform(Action.move, folder.id); }
     }
-    FilledButton { height: 46px; text: "Move here"; clicked => { Ui.act(Action.move-here); } }
 }
 
 component Sharing inherits VerticalLayout {
     spacing: 16px;
+    SharingTabs { }
     Description { text: "People you add can read and download “" + Ui.selected.name + "”" + (Ui.selected.folder ? " and its contents." : "."); }
     recipient := TextField {
         label: "Username"; accessible-label: self.label; height: 56px;
@@ -182,7 +203,9 @@ export component Panels inherits Rectangle {
     background: #10254a66;
     private property <string> title: Ui.panel == Panel.info ? "Details and actions" :
         Ui.panel == Panel.folder ? "New folder" : Ui.panel == Panel.rename ? "Rename" :
-        Ui.panel == Panel.share ? "Share" : Ui.panel == Panel.move ? "Move to" :
+        Ui.panel == Panel.preview ? "Preview" : Ui.panel == Panel.scope ? "Choose locations" :
+        Ui.panel == Panel.copies ? "Copies" : Ui.panel == Panel.move ? (Ui.copying ? "Make a copy" : "Move to") :
+        Ui.panel == Panel.share || Ui.panel == Panel.links ? "Share" :
         Ui.panel == Panel.remove ? "Delete permanently" : Ui.panel == Panel.revoke ? "Revoke session" :
         Ui.panel == Panel.save ? "Download" : Ui.panel == Panel.transfer ? (Ui.busy ? "Transfer" : "Transfer paused") :
         Ui.panel == Panel.pick && Ui.resuming ? "Resume upload" : "Upload";
@@ -194,7 +217,15 @@ export component Panels inherits Rectangle {
         }
     }
     init => { self.enter(); }
-    changed active => { self.enter(); }
+    changed active => { view.content-y = 0px; self.enter(); }
+    private property <string> scope-path: Ui.scope-path;
+    private property <string> destination: Ui.destination;
+    private property <string> notice: Ui.notice;
+    private property <bool> showing-url: Ui.link-url != "";
+    changed scope-path => { view.content-y = 0px; }
+    changed destination => { view.content-y = 0px; }
+    changed notice => { if self.notice != "" && Ui.panel != Panel.preview { view.content-y = 0px; } }
+    changed showing-url => { view.content-y = 0px; }
 
     // Wrap tab traversal at the edges of the sheet, not in the workspace.
     start := FocusScope {
@@ -206,7 +237,7 @@ export component Panels inherits Rectangle {
     }
     TouchArea { clicked => { if Ui.panel != Panel.transfer { Ui.dismiss(); } } }
     sheet := Rectangle {
-        width: min(root.width - (Ui.compact ? 0px : 40px), 456px);
+        width: min(root.width - (Ui.compact ? 0px : 40px), Ui.panel == Panel.preview ? 800px : Ui.panel == Panel.scope ? 560px : 456px);
         height: min(root.height - (Ui.compact ? 8px : 48px), 86px + stack.preferred-height);
         y: Ui.compact ? root.height - self.height : (root.height - self.height) / 2;
         background: Style.paper; border-radius: 22px;
@@ -230,6 +261,10 @@ export component Panels inherits Rectangle {
                     width: view.visible-width; spacing: 14px; padding-top: 4px; padding-bottom: 4px;
                     if Ui.notice != "" : Notice { }
                     if Ui.panel == Panel.info : FileActions { }
+                    if Ui.panel == Panel.preview : TextPreview { }
+                    if Ui.panel == Panel.scope : ScopePicker { }
+                    if Ui.panel == Panel.copies : CopyJobs { }
+                    if Ui.panel == Panel.links : Links { }
                     if Ui.panel == Panel.folder || Ui.panel == Panel.rename : NameEditor { }
                     if Ui.panel == Panel.move : MovePicker { }
                     if Ui.panel == Panel.share : Sharing { }

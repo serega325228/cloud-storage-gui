@@ -16,6 +16,7 @@ use super::{Client, Node};
 
 const UPLOAD_CHUNK: u64 = 1024 * 1024;
 const DOWNLOAD_BUFFER: u64 = 128 * 1024;
+const PREVIEW_LIMIT: u64 = 256 * 1024;
 
 fn integer(headers: &HeaderMap, name: &'static str) -> Result<u64> {
     let mut values = headers.get_all(name).iter();
@@ -28,23 +29,30 @@ fn integer(headers: &HeaderMap, name: &'static str) -> Result<u64> {
 }
 
 fn check_download(status: StatusCode, headers: &HeaderMap, start: u64, size: u64) -> Result<()> {
+    check_content(status, headers, size, (start != 0).then_some(start..size))
+}
+
+fn check_content(
+    status: StatusCode,
+    headers: &HeaderMap,
+    size: u64,
+    range: Option<std::ops::Range<u64>>,
+) -> Result<()> {
+    let length = range.as_ref().map_or(size, |r| r.end - r.start);
     ensure!(
-        integer(headers, "content-length")? == size - start,
+        !headers.contains_key(reqwest::header::TRANSFER_ENCODING)
+            && integer(headers, "content-length")? == length,
         "The server returned an unexpected file length"
     );
     ensure!(
         headers
-            .get(CONTENT_ENCODING)
-            .is_none_or(|v| v == "identity"),
+            .get_all(CONTENT_ENCODING)
+            .iter()
+            .all(|v| v == "identity"),
         "The server changed the download encoding"
     );
-    if start == 0 {
-        ensure!(
-            status == StatusCode::OK && !headers.contains_key(CONTENT_RANGE),
-            "The server did not return the whole file"
-        );
-    } else {
-        let expected = format!("bytes {start}-{}/{size}", size - 1);
+    if let Some(range) = range {
+        let expected = format!("bytes {}-{}/{size}", range.start, range.end - 1);
         let mut ranges = headers.get_all(CONTENT_RANGE).iter();
         ensure!(
             status == StatusCode::PARTIAL_CONTENT
@@ -52,11 +60,89 @@ fn check_download(status: StatusCode, headers: &HeaderMap, start: u64, size: u64
                 && ranges.next().is_none(),
             "The server did not return the requested byte range"
         );
+    } else {
+        ensure!(
+            status == StatusCode::OK && !headers.contains_key(CONTENT_RANGE),
+            "The server did not return the whole file"
+        );
     }
     Ok(())
 }
 
+fn read_preview(
+    status: StatusCode,
+    headers: &HeaderMap,
+    size: u64,
+    mut body: impl Read,
+) -> Result<(String, bool)> {
+    let count = size.min(PREVIEW_LIMIT);
+    let partial = status == StatusCode::PARTIAL_CONTENT || count < size;
+    check_content(status, headers, size, partial.then_some(0..count))
+        .context("Preview interrupted. The server returned an unexpected response")?;
+
+    // Read exactly the validated prefix, never an unbounded response body.
+    let mut bytes = vec![0; count as usize];
+    body.read_exact(&mut bytes)
+        .context("Preview interrupted. Try again")?;
+    let unsupported = "Preview unsupported. This file is not UTF-8 text.";
+    let mut text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) => {
+            let utf8 = error.utf8_error();
+            ensure!(count < size && utf8.error_len().is_none(), unsupported);
+            let mut prefix = error.into_bytes();
+            let end = utf8.valid_up_to();
+            let width = prefix[end].leading_ones() as u64;
+            ensure!(size - end as u64 >= width, unsupported);
+            prefix.truncate(end);
+            String::from_utf8(prefix).expect("valid_up_to identifies the UTF-8 prefix")
+        }
+    };
+    if text.starts_with('\u{feff}') {
+        text.remove(0);
+    }
+    ensure!(
+        !text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t' | '\x0c')),
+        unsupported
+    );
+    Ok((text, count < size))
+}
+
 impl Client {
+    fn content_request(&self, id: &str) -> reqwest::blocking::RequestBuilder {
+        self.request(Method::GET, &["files", id, "content"])
+            .header(ACCEPT_ENCODING, "identity")
+    }
+
+    fn preview_request(&self, id: &str) -> reqwest::blocking::RequestBuilder {
+        self.content_request(id)
+            .header(RANGE, format!("bytes=0-{}", PREVIEW_LIMIT - 1))
+    }
+
+    pub fn preview(&mut self, node: &Node) -> Result<(String, bool)> {
+        ensure!(
+            node.complete && node.kind == "file",
+            "Preview unavailable. Choose a completed file."
+        );
+        let size = node
+            .size
+            .context("Preview unavailable. Missing file size.")?;
+        if size == 0 {
+            return Ok((String::new(), false));
+        }
+        let mut response = self.send(self.preview_request(&node.id)).map_err(|error| {
+            if Self::status(&error).is_some() {
+                anyhow::anyhow!("Preview unavailable. Refresh the list and check your access.")
+            } else {
+                anyhow::anyhow!("Preview interrupted. Check your connection and try again.")
+            }
+        })?;
+        let headers = std::mem::take(response.headers_mut());
+        read_preview(response.status(), &headers, size, response)
+    }
+
     fn upload_position(&mut self, id: &str) -> Result<(u64, u64)> {
         let response = self.send(self.request(Method::HEAD, &["files", id, "content"]))?;
         let offset = integer(response.headers(), "upload-offset")?;
@@ -154,9 +240,7 @@ impl Client {
         if offset == size && size != 0 {
             return Ok(true);
         }
-        let mut request = self
-            .request(Method::GET, &["files", &node.id, "content"])
-            .header(ACCEPT_ENCODING, "identity");
+        let mut request = self.content_request(&node.id);
         if offset != 0 {
             request = request.header(RANGE, format!("bytes={offset}-"));
         }
@@ -203,6 +287,102 @@ mod tests {
         headers.insert(CONTENT_RANGE, "bytes 6-9/10".parse().unwrap());
         headers.insert("content-length", "3".parse().unwrap());
         assert!(check_download(partial, &headers, 6, 10).is_err());
+    }
+
+    #[test]
+    fn preview_uses_bounded_content_request_and_skips_empty_files() {
+        let mut client = Client::new("http://127.0.0.1").unwrap();
+        let request = client.preview_request("shared").build().unwrap();
+        assert_eq!(request.method(), Method::GET);
+        assert_eq!(request.url().path(), "/files/shared/content");
+        assert_eq!(request.headers()[RANGE], "bytes=0-262143");
+        assert_eq!(request.headers()[ACCEPT_ENCODING], "identity");
+
+        // No session: an accidental network request fails before being sent.
+        let mut node = Node {
+            id: "shared".into(),
+            name: "notes.txt".into(),
+            owner_id: "other".into(),
+            kind: "file".into(),
+            size: Some(0),
+            complete: true,
+            parent_id: None,
+            created_at: String::new(),
+            index_status: String::new(),
+            index_method: None,
+            index_error: None,
+        };
+        assert_eq!(client.preview(&node).unwrap(), (String::new(), false));
+        node.complete = false;
+        assert!(client.preview(&node).is_err());
+    }
+
+    #[test]
+    fn preview_accepts_only_complete_small_or_exact_clamped_ranges() {
+        let mut headers = HeaderMap::new();
+        headers.insert("content-length", "4".parse().unwrap());
+        let partial = StatusCode::PARTIAL_CONTENT;
+        let ok = StatusCode::OK;
+        let body = &b"test"[..];
+        assert_eq!(
+            read_preview(ok, &headers, 4, body).unwrap(),
+            ("test".to_owned(), false)
+        );
+        assert!(read_preview(partial, &headers, 4, body).is_err());
+        headers.insert(CONTENT_RANGE, "bytes 0-3/4".parse().unwrap());
+        assert_eq!(read_preview(partial, &headers, 4, body).unwrap().0, "test");
+        assert!(read_preview(ok, &headers, 4, body).is_err());
+        assert!(
+            read_preview(partial, &headers, 4, &body[..3])
+                .unwrap_err()
+                .to_string()
+                .contains("interrupted")
+        );
+        for range in ["bytes 1-4/5", "bytes 0-3/5", "bytes 0-4/4"] {
+            headers.insert(CONTENT_RANGE, range.parse().unwrap());
+            assert!(read_preview(partial, &headers, 4, body).is_err());
+        }
+    }
+
+    #[test]
+    fn preview_strips_bom_and_rejects_malformed_or_binary_content() {
+        for (body, expected) in [
+            (
+                "\u{feff}Notes \u{1d11e}\r\n".as_bytes(),
+                Some("Notes \u{1d11e}\r\n"),
+            ),
+            (&b"hi\0there"[..], None),
+            (&b"hi\xff"[..], None),
+            (&b"hi\xf0\x9f"[..], None),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert("content-length", body.len().into());
+            let preview = read_preview(StatusCode::OK, &headers, body.len() as u64, body);
+            assert_eq!(preview.as_ref().ok().map(|p| p.0.as_str()), expected);
+        }
+    }
+
+    #[test]
+    fn preview_caps_reads_and_only_discards_a_possible_split_character() {
+        let size = PREVIEW_LIMIT + 2;
+        let mut headers = HeaderMap::new();
+        headers.insert("content-length", size.into());
+        let mut data = vec![b'a'; size as usize];
+        let split = PREVIEW_LIMIT as usize - 2;
+        data[split..].copy_from_slice("\u{1d11e}".as_bytes());
+        let mut body = &data[..];
+        assert!(read_preview(StatusCode::OK, &headers, size, &mut body).is_err());
+        assert_eq!(body.len(), size as usize);
+        headers.insert("content-length", PREVIEW_LIMIT.into());
+        headers.insert(CONTENT_RANGE, "bytes 0-262143/262146".parse().unwrap());
+        assert!(read_preview(StatusCode::OK, &headers, size, &mut body).is_err());
+        let partial = StatusCode::PARTIAL_CONTENT;
+        let (text, truncated) = read_preview(partial, &headers, size, &mut body).unwrap();
+        assert!(truncated);
+        assert_eq!(text.as_bytes(), &data[..split]);
+        assert_eq!(body.len(), 2);
+        data[split + 1] = b'x';
+        assert!(read_preview(partial, &headers, size, &data[..]).is_err());
     }
 
     #[test]

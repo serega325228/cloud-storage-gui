@@ -1,5 +1,6 @@
 import { ScrollView, FilledIconButton, IconButton, TextField, TextButton } from "@material";
 import { Ui, Action, Page, Citation } from "state.slint";
+import { SelectableText } from "text.slint";
 import { PageTitle, Label, Small, Description, HitArea, Glyph, Style, Rule } from "common.slint";
 
 component SearchResults inherits VerticalLayout {
@@ -51,7 +52,7 @@ component Sources inherits VerticalLayout {
             }
             clicked => { Ui.perform(Action.details, hit.id); }
         }
-        Description { text: hit.excerpt; font-size: 14px; }
+        SelectableText { text: hit.excerpt; font-size: 14px; color: Style.muted; }
     }
 }
 
@@ -64,11 +65,11 @@ component ChatTurn inherits VerticalLayout {
         background: Style.tint; border-radius: 12px;
         height: prompt.preferred-height;
         prompt := HorizontalLayout {
-            padding: 14px;
-            Description { text: root.question; color: Style.ink; font-weight: 600; }
+            padding: 14px; padding-bottom: 4px;
+            SelectableText { text: root.question; font-weight: 600; message: true; }
         }
     }
-    Description { text: root.answer; color: Style.ink; font-size: 16px; }
+    SelectableText { text: root.answer; font-size: 16px; message: true; }
     if root.sources.length > 0 : VerticalLayout {
         toggle := HitArea {
             in-out property <bool> expanded;
@@ -88,9 +89,10 @@ component ChatTurn inherits VerticalLayout {
 component Composer inherits HorizontalLayout {
     height: 56px; spacing: 10px;
     in property <bool> chat;
-    private property <bool> ready: !Ui.busy && Ui.question != "";
+    in-out property <string> draft;
+    private property <bool> ready: !Ui.busy && root.draft != "";
     prompt := TextField {
-        text <=> Ui.question;
+        text <=> root.draft;
         label: root.chat ? "Ask about your files" : "Search documents";
         accessible-label: self.label; horizontal-stretch: 1;
         read-only: Ui.busy;
@@ -102,7 +104,7 @@ component Composer inherits HorizontalLayout {
             height: 48px; width: 48px;
             icon: root.chat ? @image-url("icons/send-horizontal.svg") : @image-url("icons/search.svg");
             tooltip: root.chat ? "Send" : "Search contents"; enabled: root.ready;
-            clicked => { if root.ready { Ui.submit(Ui.question, Ui.limit); } }
+            clicked => { if root.ready { Ui.submit(root.draft, Ui.limit); } }
         }
     }
 }
@@ -122,19 +124,37 @@ export component Research inherits Rectangle {
             title: root.chat ? "File chat" : "Content search";
             if root.chat : IconButton { icon: @image-url("icons/list-restart.svg"); tooltip: "New chat"; clicked => { Ui.act(Action.new-chat); } }
         }
+        if !root.chat : HorizontalLayout {
+            height: 44px; spacing: 6px;
+            Label {
+                text: Ui.search-scope == "" ? "All indexed files" : Ui.search-scope;
+                font-weight: 600; font-size: 14px; horizontal-stretch: 1;
+            }
+            HitArea {
+                width: 134px; label: "Choose locations"; enabled: !Ui.busy;
+                Label { text: parent.label; font-size: 14px; color: Style.primary; font-weight: 600; }
+                clicked => { Ui.act(Action.choose-scope); }
+            }
+        }
         HorizontalLayout {
             height: 44px; spacing: 4px;
-            Label {
+            if root.chat : Label {
                 text: Ui.scope == "" ? "All indexed files" : Ui.scope; font-weight: 550;
                 font-size: 14px; horizontal-stretch: 1;
             }
-            if Ui.scope != "" : IconButton { tooltip: "Use all files"; icon: @image-url("icons/x.svg"); clicked => { Ui.act(Action.clear-scope); } }
+            if root.chat && Ui.scope != "" : IconButton { tooltip: "Use all files"; icon: @image-url("icons/x.svg"); clicked => { Ui.act(Action.clear-scope); } }
+            if !root.chat && Ui.search-scope != "" : HitArea {
+                width: 120px; label: "All indexed files"; enabled: !Ui.busy;
+                Label { text: parent.label; font-size: 14px; color: Style.primary; font-weight: 600; }
+                clicked => { Ui.act(Action.clear-scope); }
+            }
+            if !root.chat : Rectangle { horizontal-stretch: 1; }
             Small { text: root.width < 380px ? "Limit" : "Source limit"; }
             IconButton { icon: @image-url("icons/minus.svg"); tooltip: "Fewer sources"; enabled: Ui.limit > 1; clicked => { Ui.limit = max(1, Ui.limit - 1); } }
             Label { text: Ui.limit; width: 24px; horizontal-alignment: center; }
             IconButton { icon: @image-url("icons/plus.svg"); tooltip: "More sources"; enabled: Ui.limit < 20; clicked => { Ui.limit = min(20, Ui.limit + 1); } }
         }
-        if !root.chat : Composer { }
+        if !root.chat : Composer { draft <=> Ui.search-query; }
         results := ScrollView {
             horizontal-scrollbar-policy: always-off;
             content-width: self.visible-width;
@@ -163,6 +183,6 @@ export component Research inherits Rectangle {
                 }
             }
         }
-        if root.chat : Composer { chat: true; }
+        if root.chat : Composer { chat: true; draft <=> Ui.question; }
     }
 }

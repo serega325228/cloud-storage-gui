@@ -1,18 +1,32 @@
 export enum Page { files, shared, search, chat, account }
-export enum Panel { none, info, folder, rename, move, remove, share, pick, upload, save, transfer, revoke }
+export enum Panel {
+    none, info, folder, rename, move, remove, share, pick, upload, save, transfer, revoke,
+    preview, scope, copies, links
+}
 export enum Action {
     files, shared, search, chat, account, refresh, up, open, details, folder, rename, remove,
     move, move-up, move-here, shares, grant, unshare, index, search-file, chat-file,
     clear-scope, new-chat, pick, pick-resume, upload, upload-indexed, save, resume,
-    discard, revoke, logout, health
+    discard, revoke, logout, health, preview, copy-text, share-url,
+    choose-scope, scope-files, scope-shared, scope-open, scope-up, scope-home,
+    scope-toggle, scope-remove, scope-apply, scope-cancel,
+    copy, refresh-copies, cancel-copy, retry-copy, show-copy, links, revoke-link
 }
 
 export struct Entry {
     id: string, name: string, folder: bool, owned: bool, complete: bool,
     kind: string, size: string, date: string, timestamp: string, owner: string,
     indexing: string, index-label: string, method: string, index-error: string,
-    can-index: bool, offset: string,
+    can-index: bool, offset: string, can-preview: bool,
 }
+export enum Batch { move, search, copy }
+export struct TextRange { start: int, end: int }
+export struct CopyRow {
+    id: string, title: string, count: string, detail: string, progress: float,
+    active: bool, cancelable: bool, retryable: bool, completed: bool, failed: bool,
+}
+export struct LinkRow { id: string, created: string, expires: string, password-required: bool }
+export struct Location { id: string, name: string, detail: string, folder: bool, marked: bool }
 export struct Person { id: string, name: string }
 export struct SessionRow { id: string, current: bool, created: string, expires: string }
 export struct Passage { rank: int, excerpt: string, score: string }
@@ -32,11 +46,33 @@ export global Ui {
     in-out property <Panel> panel;
     in property <string> folder-name;
     in property <string> parent-name;
+    in property <bool> nested;
     in property <[Entry]> entries;
     in property <[Entry]> visible-entries;
     in-out property <string> filter;
     in property <bool> indexing;
     in property <Entry> selected;
+    in property <string> preview-text;
+    in property <bool> preview-truncated;
+    in property <int> marked-count;
+    in property <int> revision;
+    in property <bool> can-move;
+    in property <bool> can-copy;
+    in property <bool> copying;
+    in property <int> source-count;
+    in property <bool> valid-destination;
+    in property <bool> moving;
+    in property <[CopyRow]> copy-jobs;
+    in property <string> copy-error;
+    in property <int> active-copies;
+    in-out property <[LinkRow]> link-rows;
+    in-out property <string> link-url;
+    in-out property <bool> links-stale;
+    in-out property <string> search-query;
+    in property <string> search-scope;
+    in property <string> scope-path;
+    in property <[Location]> scope-rows;
+    in property <[Location]> scope-chosen;
     in property <[Person]> destinations;
     in property <string> destination;
     in property <bool> destination-root;
@@ -65,7 +101,27 @@ export global Ui {
     callback find(string);
     callback pause();
     changed filter => { self.find(self.filter); }
-    changed entries => { self.find(self.filter); }
+    callback create-link(int, string);
+    callback clear-preview();
+    callback word-at(string, int) -> TextRange;
+    callback selected-text(string, int, int) -> string;
+    in-out property <bool> dragging;
+    callback row-pressed(string, bool, bool);
+    callback mark-ids([string]);
+    callback mark-all();
+    pure callback marked(string, int) -> bool;
+    callback batch(Batch);
+    pure callback drag-data(string, int) -> data-transfer;
+    callback handle-drop(data-transfer, string, bool) -> bool;
+    changed page => { if self.page != Page.files && self.page != Page.shared { self.mark-ids([]); } }
+    changed panel => {
+        if self.panel != Panel.preview { self.clear-preview(); }
+        if self.panel != Panel.links {
+            self.link-url = "";
+            self.link-rows = [];
+            self.links-stale = false;
+        }
+    }
 
     public function act(action: Action) { self.perform(action, ""); }
     public function navigate(index: int) {
@@ -85,7 +141,9 @@ export global Ui {
     }
     public function dismiss() {
         if self.busy { return; }
-        if self.panel == Panel.transfer || self.panel == Panel.upload {
+        if self.panel == Panel.scope {
+            self.act(Action.scope-cancel);
+        } else if self.panel == Panel.transfer || self.panel == Panel.upload {
             self.act(Action.discard);
         } else {
             self.show(Panel.none);

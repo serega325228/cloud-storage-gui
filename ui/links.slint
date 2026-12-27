@@ -1,0 +1,148 @@
+import { SecondaryTabBar, RadioButton, TextField, FilledButton, OutlineButton, TextButton, IconButton } from "@material";
+import { Ui, Action, Panel } from "state.slint";
+import { Style, Rule, Label, Description } from "common.slint";
+
+export component SharingTabs inherits SecondaryTabBar {
+    height: 50px;
+    items: [{ text: "People" }, { text: "Links" }];
+    current-index: Ui.panel == Panel.links ? 1 : 0;
+    index-changed(index) => {
+        // Keep the current tab selected if loading the other one fails.
+        self.current-index = Ui.panel == Panel.links ? 1 : 0;
+        if !Ui.busy && index != self.current-index {
+            Ui.act(index == 0 ? Action.shares : Action.links);
+        }
+    }
+}
+
+component LinkForm inherits VerticalLayout {
+    private property <int> expiry: 7;
+    spacing: 12px;
+    Description {
+        text: "Anyone with the link can download " + (Ui.selected.folder ? "a ZIP of this folder" : "this file") + " until the link expires or you revoke it."
+            + (Ui.selected.folder ? " The ZIP includes files completed or added later, even in subfolders." : "")
+            + " You can’t recall downloaded copies.";
+    }
+    VerticalLayout {
+        Label { text: "Expires in"; font-weight: 650; }
+        HorizontalLayout {
+            height: 44px;
+            accessible-role: radio-group;
+            accessible-label: "Link expires in";
+            for days in [1, 7, 30] : HorizontalLayout {
+                RadioButton {
+                    width: 40px;
+                    accessible-label: duration.text;
+                    enabled: !Ui.busy;
+                    checked: root.expiry == days;
+                    clicked => { if !Ui.busy { root.expiry = days; } }
+                }
+                duration := Label { text: days == 1 ? "1 day" : "\{days} days"; font-size: 14px; horizontal-stretch: 1; }
+            }
+        }
+    }
+    secret := TextField {
+        label: "Link password (optional)";
+        accessible-label: self.label;
+        input-type: password;
+        height: 56px;
+        enabled: !Ui.busy;
+    }
+    FilledButton {
+        height: 46px; text: "Create link"; enabled: !Ui.busy;
+        clicked => { Ui.create-link(root.expiry, secret.text); }
+    }
+}
+
+component Receipt inherits VerticalLayout {
+    spacing: 12px;
+    Label { text: "Copy this link now"; font-weight: 650; font-size: 17px; }
+    Description {
+        text: "The address is shown only once. If you lose it, revoke the link and create another.";
+    }
+    Description { text: Ui.link-url; color: Style.primary; wrap: char-wrap; }
+    HorizontalLayout {
+        spacing: 8px;
+        FilledButton {
+            height: 46px; text: "Copy link"; enabled: !Ui.busy;
+            clicked => { Ui.perform(Action.copy-text, Ui.link-url); }
+        }
+        if Ui.mobile : OutlineButton {
+            height: 46px; text: "Share"; accessible-label: "Share link"; enabled: !Ui.busy;
+            icon: @image-url("icons/share-2.svg");
+            clicked => { Ui.perform(Action.share-url, Ui.link-url); }
+        }
+    }
+    for link in Ui.link-rows : VerticalLayout {
+        spacing: 8px;
+        Description { text: "Expires " + link.expires; font-weight: 600; color: Style.ink; }
+        if link.password-required : Description {
+            text: "Send the password separately. At the browser prompt, enter guest as the username and use the link password.";
+        }
+        Description {
+            font-size: 13px;
+            text: "No storage account needed. The address may remain in browser history.";
+        }
+    }
+    TextButton { height: 44px; text: "Manage links"; enabled: !Ui.busy; clicked => { Ui.act(Action.links); } }
+}
+
+component ActiveLinks inherits VerticalLayout {
+    private property <string> confirming;
+    spacing: 8px;
+    HorizontalLayout {
+        height: 44px;
+        Label { text: "Active links"; font-weight: 650; horizontal-stretch: 1; }
+        IconButton {
+            icon: @image-url("icons/refresh-cw.svg"); tooltip: "Refresh links"; enabled: !Ui.busy;
+            clicked => { root.confirming = ""; Ui.act(Action.links); }
+        }
+    }
+    Description {
+        font-size: 14px;
+        text: Ui.link-rows.length == 0 ? "No active links." : "Lost a link? Revoke it and create a replacement.";
+    }
+    for link in Ui.link-rows : VerticalLayout {
+        spacing: 4px;
+        Rule { }
+        HorizontalLayout {
+            height: 44px;
+            Label { text: link.password-required ? "Password required" : "No password"; font-weight: 600; horizontal-stretch: 1; }
+            if root.confirming != link.id : TextButton {
+                text: "Revoke"; accessible-label: "Revoke link created " + link.created; enabled: !Ui.busy;
+                clicked => { root.confirming = link.id; }
+            }
+        }
+        Description { text: "Created " + link.created; font-size: 14px; }
+        Description { text: "Expires " + link.expires; font-size: 14px; }
+        if root.confirming == link.id : VerticalLayout {
+            spacing: 8px; padding-top: 8px;
+            Description { text: "Revoke this link now? Other links and people’s access won’t change."; color: Style.ink; }
+            HorizontalLayout {
+                spacing: 8px; alignment: end;
+                TextButton { text: "Cancel"; enabled: !Ui.busy; clicked => { root.confirming = ""; } }
+                FilledButton {
+                    height: 44px; text: "Revoke link"; enabled: !Ui.busy;
+                    clicked => { root.confirming = ""; Ui.perform(Action.revoke-link, link.id); }
+                }
+            }
+        }
+    }
+}
+
+export component Links inherits VerticalLayout {
+    spacing: 16px;
+    SharingTabs { }
+    Description { text: Ui.selected.name; wrap: char-wrap; color: Style.ink; font-size: 17px; font-weight: 650; }
+    if Ui.links-stale : OutlineButton {
+        height: 46px; text: "Refresh links"; enabled: !Ui.busy;
+        clicked => { Ui.act(Action.links); }
+    }
+    if Ui.link-url != "" : Receipt { }
+    if Ui.link-url == "" && !Ui.links-stale : VerticalLayout {
+        spacing: 16px;
+        LinkForm { }
+        Rule { }
+        ActiveLinks { }
+    }
+}

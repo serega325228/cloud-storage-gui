@@ -1,3 +1,6 @@
+pub(crate) mod copies;
+pub(crate) mod links;
+mod scope;
 mod transfer;
 mod transport;
 
@@ -101,10 +104,14 @@ impl Client {
         self.json(request.json(&json!({"name": name})))
     }
 
-    pub fn move_to(&mut self, id: &str, parent: Option<&str>) -> Result<Node> {
+    fn move_request(&self, id: &str, parent: Option<&str>) -> reqwest::blocking::RequestBuilder {
         // Unlike a rename, moving to the root requires an explicit null.
-        let request = self.request(Method::PATCH, &["nodes", id]);
-        self.json(request.json(&json!({"parent_id": parent})))
+        self.request(Method::PATCH, &["nodes", id])
+            .json(&json!({"parent_id": parent}))
+    }
+
+    pub fn move_to(&mut self, id: &str, parent: Option<&str>) -> Result<Node> {
+        self.json(self.move_request(id, parent))
     }
 
     pub fn delete(&mut self, id: &str) -> Result<()> {
@@ -211,6 +218,19 @@ fn chat_body(query: &str, file_id: Option<&str>, limit: u8, history: &[Turn]) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moves_patch_individual_nodes_with_an_explicit_parent_even_at_root() {
+        let client = Client::new("https://example.org/storage").unwrap();
+        for parent in [None, Some("target")] {
+            let request = client.move_request("source", parent).build().unwrap();
+            assert_eq!(request.method(), Method::PATCH);
+            assert_eq!(request.url().path(), "/storage/nodes/source");
+            let body: serde_json::Value =
+                serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+            assert_eq!(body, json!({"parent_id": parent}));
+        }
+    }
 
     #[test]
     fn history_keeps_recent_turns_without_splitting_utf8() {

@@ -1,7 +1,7 @@
 import "fonts/DM-Sans.ttf";
 import { Palette } from "std-widgets.slint";
 import { MaterialWindow, MaterialPalette, NavigationBar, CircularProgressIndicator, IconButton } from "@material";
-import { Ui, Page, Panel, Action, Entry, Person, SessionRow, Passage, FileMatches, Citation, Exchange } from "state.slint";
+import { Ui, Page, Panel, Action, Entry, Person, SessionRow, Passage, FileMatches, Citation, Exchange, Batch, Location, CopyRow, LinkRow, TextRange } from "state.slint";
 import { Style, Label, Small, Glyph, Brand, Rule, Command, HitArea, Initial, Notice } from "common.slint";
 import { Login } from "login.slint";
 import { Files } from "files.slint";
@@ -9,7 +9,7 @@ import { Research } from "research.slint";
 import { Account } from "account.slint";
 import { Panels } from "panels.slint";
 
-export { Ui, Page, Panel, Action, Entry, Person, SessionRow, Passage, FileMatches, Citation, Exchange }
+export { Ui, Page, Panel, Action, Entry, Person, SessionRow, Passage, FileMatches, Citation, Exchange, Batch, Location, CopyRow, LinkRow, TextRange }
 
 component Sidebar inherits Rectangle {
     background: Style.rail;
@@ -130,6 +130,16 @@ export component App inherits MaterialWindow {
             changed page => { if Ui.username != "" && Ui.panel == Panel.none { self.focus(); } }
             changed folder => { if Ui.username != "" && Ui.panel == Panel.none { self.focus(); } }
             changed panel => { if Ui.panel == Panel.none { self.focus(); } }
+            // Only handle shortcuts that the focused control didn't consume.
+            key-pressed(event) => {
+                if Ui.username != "" && Ui.panel == Panel.none && !Ui.busy &&
+                    (Ui.page == Page.files || Ui.page == Page.shared) &&
+                    (event.modifiers.control || event.modifiers.meta) && (event.text == "a" || event.text == "A") {
+                    Ui.mark-all();
+                    return accept;
+                }
+                return reject;
+            }
             capture-key-pressed(event) => {
                 if event.text == Key.Escape || event.text == Key.Back {
                     if Ui.panel != Panel.none {
@@ -141,6 +151,8 @@ export component App inherits MaterialWindow {
                     }
                     if Ui.username != "" && !Ui.busy {
                         if Ui.page == Page.files || Ui.page == Page.shared {
+                            if Ui.dragging { Ui.dragging = false; Ui.find(Ui.filter); return accept; }
+                            if Ui.marked-count > 0 { Ui.mark-ids([]); return accept; }
                             if Ui.filter != "" { Ui.filter = ""; return accept; }
                             if Ui.folder-name != "" { Ui.act(Action.up); return accept; }
                         }

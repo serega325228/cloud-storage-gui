@@ -1,10 +1,16 @@
+mod copies;
+mod destination;
+mod links;
+mod scope;
+pub(crate) mod text;
+
 use anyhow::{Context, Result, ensure};
-use slint::{Model, ModelRc, VecModel};
+pub use scope::clear_answers;
 
 use crate::{
-    Action, Display, Exchange, Page, Panel, Person, SessionRow, Ui,
+    Action, Display, Page, Panel, Person, SessionRow,
     api::{Client, Node, Turn},
-    presentation::{citations, entry, model, search_results, size, timestamp},
+    presentation::{entry, model, size, timestamp},
     transfer::{Source, Transfer},
 };
 
@@ -41,19 +47,12 @@ pub struct Drive {
     page: Page,
     path: Trail,
     selected: Option<Node>,
-    destination: Trail,
+    picker: destination::Picker,
+    copies: copies::Copies,
     source: Option<Source>,
     transfer: Option<Transfer>,
-    scope: Option<String>,
+    scope: scope::Scopes,
     history: Vec<Turn>,
-}
-
-pub fn clear_answers(ui: &Ui<'_>) {
-    ui.set_scope(Default::default());
-    ui.set_last_query(Default::default());
-    ui.set_question(Default::default());
-    ui.set_search_results(ModelRc::default());
-    ui.set_conversation(ModelRc::new(VecModel::default()));
 }
 
 impl Drive {
@@ -64,10 +63,11 @@ impl Drive {
             page: Page::Files,
             path: Trail::default(),
             selected: None,
-            destination: Trail::default(),
+            picker: Default::default(),
+            copies: Default::default(),
             source: None,
             transfer: None,
-            scope: None,
+            scope: Default::default(),
             history: Vec::new(),
         }
     }
@@ -88,6 +88,7 @@ impl Drive {
         self.path = path;
         let user = self.user.clone();
         let name = self.path.name().to_owned();
+        let nested = self.path.0.len() > 1;
         let parent = self
             .path
             .0
@@ -111,11 +112,14 @@ impl Drive {
             ui.set_page(page);
             ui.set_folder_name(name.into());
             ui.set_parent_name(parent.into());
+            ui.set_nested(nested);
             if reset {
+                ui.invoke_mark_ids(Default::default());
                 ui.set_filter(Default::default());
             }
             ui.set_indexing(indexing);
             ui.set_entries(model(nodes.into_iter().map(|n| entry(n, &user))));
+            ui.invoke_find(ui.get_filter());
         });
         Ok(())
     }
@@ -154,30 +158,6 @@ impl Drive {
         Ok(())
     }
 
-    fn move_picker(&mut self, display: &Display, action: Action, id: String) -> Result<()> {
-        let path = match action {
-            Action::MoveUp => self.destination.up(),
-            _ if id.is_empty() => Trail::default(),
-            _ => self.destination.enter(self.api.details(&id)?),
-        };
-        let mut nodes = self.api.list(path.id())?;
-        let selected = self.selection()?;
-        nodes.retain(|n| n.kind == "folder" && n.owner_id == self.user && n.id != selected.id);
-        let root = path.id().is_none();
-        let name = if root { "My files" } else { path.name() }.to_owned();
-        self.destination = path;
-        display.update(move |ui| {
-            ui.set_destination_root(root);
-            ui.set_destination(name.into());
-            ui.set_destinations(model(nodes.into_iter().map(|n| Person {
-                id: n.id.into(),
-                name: n.name.into(),
-            })));
-            ui.set_panel(Panel::Move);
-        });
-        Ok(())
-    }
-
     fn shares(&mut self, display: &Display, id: &str) -> Result<()> {
         let recipients = self.api.shares(id)?;
         display.update(move |ui| {
@@ -202,85 +182,6 @@ impl Drive {
                 expires: timestamp(&s.expires_at, "%b %-d, %Y, %H:%M"),
             })));
         });
-        Ok(())
-    }
-
-    fn research(&mut self, display: &Display, action: Action) -> Result<()> {
-        let page = match action {
-            Action::Chat | Action::ChatFile => Page::Chat,
-            Action::Search | Action::SearchFile => Page::Search,
-            _ => self.page,
-        };
-        if action == Action::NewChat {
-            self.history.clear();
-            display.update(|ui| {
-                ui.set_question(Default::default());
-                ui.set_conversation(ModelRc::new(VecModel::default()));
-            });
-            return Ok(());
-        }
-        let scope = match action {
-            Action::SearchFile | Action::ChatFile => {
-                let node = self.selection()?;
-                Some((node.id.clone(), node.name.clone()))
-            }
-            _ => None,
-        };
-        let reset = scope.as_ref().map(|s| &s.0) != self.scope.as_ref();
-        if reset {
-            self.scope = scope.as_ref().map(|s| s.0.clone());
-            self.history.clear();
-        }
-        let switch = self.page != page;
-        self.page = page;
-        display.update(move |ui| {
-            if reset {
-                clear_answers(&ui);
-            } else if switch {
-                ui.set_question(if page == Page::Search {
-                    ui.get_last_query()
-                } else {
-                    Default::default()
-                });
-            }
-            ui.set_scope(scope.map(|s| s.1).unwrap_or_default().into());
-            ui.set_panel(Panel::None);
-            ui.set_page(page);
-        });
-        Ok(())
-    }
-
-    pub fn submit(&mut self, query: String, limit: u8, display: &Display) -> Result<()> {
-        ensure!(!query.trim().is_empty(), "Enter a question or phrase.");
-        ensure!(query.len() <= 4096, "Questions can be at most 4096 bytes.");
-        if self.page == Page::Chat {
-            let reply = self
-                .api
-                .chat(&query, self.scope.as_deref(), limit, &self.history)?;
-            if self.history.len() == 8 {
-                self.history.remove(0);
-            }
-            self.history.push(Turn {
-                question: query.clone(),
-                answer: reply.answer.clone(),
-            });
-            display.update(move |ui| {
-                ui.set_question(Default::default());
-                let lines = ui.get_conversation();
-                let messages = lines.as_any().downcast_ref::<VecModel<Exchange>>().unwrap();
-                messages.push(Exchange {
-                    question: query.into(),
-                    answer: reply.answer.into(),
-                    sources: citations(reply.sources),
-                });
-            });
-        } else {
-            let hits = self.api.search(&query, self.scope.as_deref(), limit)?;
-            display.update(move |ui| {
-                ui.set_last_query(query.into());
-                ui.set_search_results(search_results(hits));
-            });
-        }
         Ok(())
     }
 
@@ -320,6 +221,7 @@ impl Drive {
             let upload = matches!(transfer, Transfer::Upload(..));
             self.transfer = None;
             if upload {
+                self.invalidate_search(display);
                 return self.changed(display, "File uploaded.");
             }
             display.update(|ui| ui.set_panel(Panel::None));
@@ -353,22 +255,43 @@ impl Drive {
                 self.api.folder(self.path.id(), &value)?;
                 self.changed(display, "Folder created.")
             }
-            Action::Move | Action::MoveUp => self.move_picker(display, action, value),
-            Action::Rename | Action::MoveHere | Action::Remove | Action::Index => {
+            Action::Preview => self.preview(display),
+            Action::CopyText => crate::clipboard::copy(value, display),
+            Action::ShareUrl => crate::clipboard::share_url(&value),
+            Action::Move if !value.is_empty() => self.navigate_destination(display, Some(&value)),
+            Action::Move | Action::Copy => {
+                let node = self.selection()?.clone();
+                self.begin_destination(
+                    display,
+                    action == Action::Copy,
+                    vec![node],
+                    Trail::default(),
+                )
+            }
+            Action::MoveUp => self.navigate_destination(display, None),
+            Action::MoveHere => self.confirm_destination(display),
+            Action::ChooseScope
+            | Action::ScopeFiles
+            | Action::ScopeShared
+            | Action::ScopeOpen
+            | Action::ScopeUp
+            | Action::ScopeHome
+            | Action::ScopeToggle
+            | Action::ScopeRemove
+            | Action::ScopeApply
+            | Action::ScopeCancel => self.scope_action(display, action, value),
+            Action::RefreshCopies | Action::CancelCopy | Action::RetryCopy | Action::ShowCopy => {
+                self.copy_action(action, value, display)
+            }
+            Action::Links => self.links(display),
+            Action::RevokeLink => self.revoke_link(display, &value),
+            Action::Rename | Action::Remove | Action::Index => {
                 let node = self.selection()?;
                 let id = node.id.clone();
                 let message = match action {
                     Action::Rename => {
                         self.api.rename(&id, &value)?;
                         "Renamed."
-                    }
-                    Action::MoveHere => {
-                        ensure!(
-                            node.parent_id.as_deref() != self.destination.id(),
-                            "Already in this folder."
-                        );
-                        self.api.move_to(&id, self.destination.id())?;
-                        "Moved."
                     }
                     Action::Remove => {
                         self.api.delete(&id)?;
@@ -379,13 +302,7 @@ impl Drive {
                         "Indexing requested."
                     }
                 };
-                if self.scope.as_ref() == Some(&id)
-                    || matches!(self.page, Page::Search | Page::Chat)
-                {
-                    self.scope = None;
-                    self.history.clear();
-                    display.update(|ui| clear_answers(&ui));
-                }
+                self.invalidate_search(display);
                 self.changed(display, message)
             }
             Action::Shares | Action::Grant | Action::Unshare => {
