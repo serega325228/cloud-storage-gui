@@ -10,7 +10,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use slint::{ComponentHandle, Timer};
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -23,6 +23,31 @@ pub(crate) enum Command {
     Fetch(Option<usize>, mpsc::SyncSender<Result<Arc<Staged>>>),
     Finish(bool),
     Decide(bool),
+}
+
+// Explorer can release or cancel a data object while a delayed GetData call
+// is still starting. Order enqueue with Finish, not with the network reply:
+// a retained reader must never fetch from the next drag (or next account).
+struct Delivery(Mutex<Option<mpsc::Sender<Request>>>);
+
+impl Delivery {
+    fn request(&self, index: Option<usize>) -> Result<mpsc::Receiver<Result<Arc<Staged>>>> {
+        let (reply, rx) = mpsc::sync_channel(1);
+        let sender = self.0.lock().unwrap();
+        let tx = sender.as_ref().context("Export ended.")?;
+        ensure!(
+            tx.send(Request::Explorer(Command::Fetch(index, reply)))
+                .is_ok(),
+            "Export stopped."
+        );
+        Ok(rx)
+    }
+
+    fn finish(&self, success: bool) {
+        if let Some(tx) = self.0.lock().unwrap().take() {
+            let _ = tx.send(Request::Explorer(Command::Finish(success)));
+        }
+    }
 }
 
 #[derive(Default)]
@@ -128,7 +153,7 @@ pub(crate) fn bind(window: &App, tx: mpsc::Sender<Request>, paused: Arc<AtomicBo
         }
     });
     let weak = window.as_weak();
-    ui.on_export_item(move |id, revision| {
+    ui.on_export_item(move |id, revision, icon, tint| {
         // Leave the Slint pointer callback before OLE enters a nested event loop.
         let weak = weak.clone();
         let tx = tx.clone();
@@ -181,22 +206,16 @@ pub(crate) fn bind(window: &App, tx: mpsc::Sender<Request>, paused: Arc<AtomicBo
             ui.set_exporting(true);
             ui.set_error(false);
             ui.set_notice(Default::default());
-            let finish = tx.clone();
+            let delivery = Arc::new(Delivery(Mutex::new(Some(tx))));
+            let finish = delivery.clone();
             let result = ole::start(
                 names,
                 folders,
-                move |index| {
-                    let (reply, rx) = mpsc::sync_channel(1);
-                    ensure!(
-                        tx.send(Request::Explorer(Command::Fetch(index, reply)))
-                            .is_ok(),
-                        "Export stopped."
-                    );
-                    rx.recv().context("Export stopped.")?
-                },
-                move |success| {
-                    let _ = finish.send(Request::Explorer(Command::Finish(success)));
-                },
+                &icon,
+                tint.color(),
+                app.window().scale_factor(),
+                move |index| delivery.request(index)?.recv().context("Export stopped.")?,
+                move |success| finish.finish(success),
             );
             if let Err(error) = result {
                 ui.set_error(true);
@@ -204,4 +223,34 @@ pub(crate) fn bind(window: &App, tx: mpsc::Sender<Request>, paused: Arc<AtomicBo
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelled_reader_cannot_request_the_next_exports_contents() {
+        let (tx, rx) = mpsc::channel();
+        let old = Delivery(Mutex::new(Some(tx.clone())));
+        let pending = old.request(Some(0)).unwrap();
+        old.finish(false);
+        let new = Delivery(Mutex::new(Some(tx)));
+        assert!(old.request(None).is_err());
+        let next = new.request(Some(1)).unwrap();
+        let Request::Explorer(Command::Fetch(Some(0), reply)) = rx.try_recv().unwrap() else {
+            panic!("missing original read");
+        };
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Request::Explorer(Command::Finish(false)))
+        ));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Request::Explorer(Command::Fetch(Some(1), _)))
+        ));
+        drop(reply);
+        assert!(pending.recv().is_err());
+        assert!(next.recv().is_err());
+    }
 }

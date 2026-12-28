@@ -29,24 +29,24 @@ impl Picker {
 
 #[derive(Default)]
 struct Outcome {
-    moved: usize,
+    succeeded: usize,
     failed: Vec<String>,
     uncertain: usize,
     remaining: Vec<String>,
 }
 
 enum Status {
-    Moved,
+    Succeeded,
     Failed,
     Uncertain,
 }
 
-fn run_moves(ids: Vec<String>, mut attempt: impl FnMut(&str) -> Option<Status>) -> Outcome {
+fn run_batch(ids: Vec<String>, mut attempt: impl FnMut(&str) -> Option<Status>) -> Outcome {
     let mut result = Outcome::default();
     let mut iter = ids.into_iter();
     while let Some(id) = iter.next() {
         match attempt(&id) {
-            Some(Status::Moved) => result.moved += 1,
+            Some(Status::Succeeded) => result.succeeded += 1,
             Some(status) => {
                 if matches!(status, Status::Uncertain) {
                     result.uncertain += 1;
@@ -81,11 +81,39 @@ impl Drive {
         let requested: HashSet<_> = ids.iter().map(String::as_str).collect();
         visible.retain(|node| requested.contains(node.id.as_str()));
         ensure!(
-            visible.len() == ids.len(),
+            requested.len() == ids.len() && visible.len() == ids.len(),
             "Some items moved or are unavailable. Refresh and review the selection."
         );
         if operation == Batch::Search {
             return self.search_selected(display, visible);
+        }
+        if operation == Batch::Remove {
+            ensure!(
+                self.page == Page::Files
+                    && visible.iter().all(|node| node.owner_id == self.user
+                        && node.parent_id.as_deref() == self.path.id()),
+                "Only items you own in this folder can be deleted."
+            );
+            let mut stop = false;
+            let result = run_batch(ids, |id| {
+                if stop || !self.api.signed_in() {
+                    return None;
+                }
+                Some(match self.api.delete(id) {
+                    Ok(()) => Status::Succeeded,
+                    Err(error) if Client::status(&error).is_some_and(|s| s.is_client_error()) => {
+                        Status::Failed
+                    }
+                    Err(_) => {
+                        // Do not retry an ambiguous destructive request.
+                        stop = true;
+                        Status::Uncertain
+                    }
+                })
+            });
+            self.selected = None;
+            display.update(|ui| ui.set_selected(Default::default()));
+            return self.finish_batch(display, result, operation);
         }
         let path = match drop_target.as_deref() {
             None | Some("") => Trail::default(),
@@ -230,37 +258,59 @@ impl Drive {
         );
         display.update(|ui| ui.set_moving(true));
         let ids = std::mem::take(&mut self.picker.sources);
-        let result = run_moves(ids, |id| {
+        let result = run_batch(ids, |id| {
             if display.paused.load(Ordering::Relaxed) || !self.api.signed_in() {
                 return None;
             }
             let status = match self.api.move_to(id, parent.as_deref()) {
-                Ok(node) if node.id == id && node.parent_id == parent => Status::Moved,
+                Ok(node) if node.id == id && node.parent_id == parent => Status::Succeeded,
                 Err(err) if Client::status(&err).is_some_and(|s| s.is_client_error()) => {
                     Status::Failed
                 }
                 _ => match self.api.details(id) {
-                    Ok(node) if node.parent_id == parent => Status::Moved,
+                    Ok(node) if node.parent_id == parent => Status::Succeeded,
                     Ok(_) => Status::Failed,
                     Err(_) => Status::Uncertain,
                 },
             };
             Some(status)
         });
+        self.finish_batch(display, result, Batch::Move)
+    }
+
+    fn finish_batch(&mut self, display: &Display, result: Outcome, operation: Batch) -> Result<()> {
         display.update(|ui| {
             ui.set_moving(false);
             ui.set_panel(Panel::None);
         });
-        if result.moved > 0 || result.uncertain > 0 {
+        if result.succeeded > 0 || result.uncertain > 0 {
             self.invalidate_search(display);
         }
         let refresh = self.refresh(display);
-        let mut message = format!(
-            "{} moved, {} failed, {} unattempted.",
-            result.moved,
-            result.failed.len() - result.uncertain,
-            result.remaining.len()
-        );
+        let error = !result.failed.is_empty() || !result.remaining.is_empty() || refresh.is_err();
+        let mut message = if operation == Batch::Remove && !error {
+            format!(
+                "Deleted {} {}.",
+                result.succeeded,
+                if result.succeeded == 1 {
+                    "item"
+                } else {
+                    "items"
+                }
+            )
+        } else {
+            let verb = if operation == Batch::Remove {
+                "deleted"
+            } else {
+                "moved"
+            };
+            format!(
+                "{} {verb}, {} failed, {} unattempted.",
+                result.succeeded,
+                result.failed.len() - result.uncertain,
+                result.remaining.len()
+            )
+        };
         if result.uncertain > 0 {
             message.push_str(&format!(
                 " {} unconfirmed. Refresh before retrying.",
@@ -270,10 +320,8 @@ impl Drive {
         if refresh.is_err() {
             message.push_str(" Refresh failed. Check the folder before retrying.");
         }
-        let retry = !result.failed.is_empty() || !result.remaining.is_empty();
-        let error = retry || refresh.is_err();
         display.update(move |ui| {
-            if retry && matches!(ui.get_page(), Page::Files | Page::Shared) {
+            if error && matches!(ui.get_page(), Page::Files | Page::Shared) {
                 ui.invoke_mark_ids(model(
                     result
                         .failed
@@ -313,19 +361,19 @@ mod tests {
 
     #[test]
     fn partial_move_stops_on_cancel_and_retains_unresolved_ids() {
-        let result = run_moves(
+        let result = run_batch(
             ["moved", "conflict", "revoked", "lost", "cancel", "not sent"]
                 .map(String::from)
                 .into(),
             |id| match id {
-                "moved" => Some(Status::Moved),
+                "moved" => Some(Status::Succeeded),
                 "conflict" | "revoked" => Some(Status::Failed),
                 "lost" => Some(Status::Uncertain),
                 "cancel" => None,
                 _ => panic!("sent after cancellation"),
             },
         );
-        assert_eq!(result.moved, 1);
+        assert_eq!(result.succeeded, 1);
         assert_eq!(result.failed, ["conflict", "revoked", "lost"]);
         assert_eq!(result.uncertain, 1);
         assert_eq!(result.remaining, ["cancel", "not sent"]);

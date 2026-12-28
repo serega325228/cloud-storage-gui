@@ -175,13 +175,15 @@ fn worker(rx: mpsc::Receiver<Request>, display: Display) {
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     let active = drive.as_mut().unwrap();
                     active.poll_copies(&display);
-                    if let Some(message) = active.api.storage_warning() {
-                        display.update(move |ui| {
-                            ui.set_remembered(false);
+                    let remembered = active.api.remembered();
+                    let warning = active.api.storage_warning();
+                    display.update(move |ui| {
+                        ui.set_remembered(remembered);
+                        if let Some(message) = warning {
                             ui.set_notice(message.into());
                             ui.set_error(true);
-                        });
-                    }
+                        }
+                    });
                     if !active.api.signed_in() {
                         drive = None;
                         display.clear();
@@ -450,7 +452,11 @@ pub fn run() -> Result<(), slint::PlatformError> {
         },
     );
     let stop = paused.clone();
-    ui.on_pause(move || stop.store(true, Ordering::Relaxed));
+    ui.on_pause(move || {
+        stop.store(true, Ordering::Relaxed);
+        #[cfg(windows)]
+        ole::cancel();
+    });
     let result = window.run();
     paused.store(true, Ordering::Relaxed);
     result

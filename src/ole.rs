@@ -3,9 +3,10 @@
 #![allow(non_snake_case)]
 
 use std::{
+    cell::RefCell,
     os::windows::io::AsRawHandle,
     sync::{
-        Arc, OnceLock,
+        Arc, OnceLock, Weak,
         atomic::{AtomicBool, AtomicU8, Ordering::SeqCst},
     },
     thread,
@@ -25,6 +26,7 @@ use windows_core::{BOOL, HRESULT, Ref, Result, implement};
 use crate::export::Staged;
 
 mod data;
+mod image;
 mod stream;
 
 struct Apartment;
@@ -38,28 +40,37 @@ impl Drop for Apartment {
 // returns: async targets can still need this STA for marshaled calls.
 thread_local! {
     static STA: Result<Apartment> = unsafe { OleInitialize(None) }.map(|_| Apartment);
+    static ACTIVE: RefCell<Weak<Transfer>> = const { RefCell::new(Weak::new()) };
 }
 
-static DRAGGING: AtomicBool = AtomicBool::new(false);
-struct DragGuard;
-impl Drop for DragGuard {
-    fn drop(&mut self) {
-        DRAGGING.store(false, SeqCst);
+// After the drop, a target can be waiting for user input without any download
+// in progress. In that case the worker's pause flag alone will never be read.
+pub(crate) fn cancel() {
+    if let Some(t) = ACTIVE.with_borrow(Weak::upgrade)
+        && !t.finished.load(SeqCst)
+    {
+        t.failed.store(true, SeqCst);
+        t.try_finish();
     }
 }
 
 pub(crate) fn start(
     items: Vec<(String, u64)>,
     folders: bool,
+    icon: &slint::Image,
+    tint: slint::Color,
+    scale: f32,
     fetch: impl Fn(Option<usize>) -> anyhow::Result<Arc<Staged>> + Send + Sync + 'static,
     finish: impl Fn(bool) + Send + Sync + 'static,
 ) -> anyhow::Result<()> {
     let transfer = Transfer::new(items, folders, Box::new(fetch), Box::new(finish));
     anyhow::ensure!(
-        !DRAGGING.swap(true, SeqCst),
+        ACTIVE
+            .with_borrow(Weak::upgrade)
+            .is_none_or(|t| t.finished.load(SeqCst)),
         "A drag is already in progress."
     );
-    let _guard = DragGuard;
+    ACTIVE.replace(Arc::downgrade(&transfer));
     anyhow::ensure!(
         !transfer.items.is_empty() && transfer.items.len() <= i32::MAX as usize,
         "Invalid export selection."
@@ -74,39 +85,45 @@ pub(crate) fn start(
     }
     .into();
     let source: IDropSource = Source {
+        preview: image::Preview::new(icon, tint, scale, transfer.items.len() > 1).ok(),
         transfer: transfer.clone(),
     }
     .into();
     let mut effect = DROPEFFECT_NONE;
     let result = unsafe { DoDragDrop(&object, &source, DROPEFFECT_COPY, &mut effect) };
-    if result == DRAGDROP_S_DROP && effect == DROPEFFECT_COPY {
-        transfer.dropped.store(true, SeqCst);
-    } else if result != DRAGDROP_S_DROP {
-        transfer.failed.store(true, SeqCst);
-    }
+    transfer.drag_returned(result, effect);
     result.ok()?;
     Ok(())
 }
 
 #[implement(IDropSource)]
 struct Source {
+    preview: Option<image::Preview>,
     transfer: Arc<Transfer>,
 }
 
 impl IDropSource_Impl for Source_Impl {
     fn QueryContinueDrag(&self, escape: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
-        if escape.as_bool() || self.transfer.failed.load(SeqCst) {
+        let cancel = escape.as_bool() || self.transfer.failed.load(SeqCst);
+        if !cancel && keys.0 & MK_LBUTTON.0 != 0 {
+            return S_OK;
+        }
+        if let Some(preview) = &self.preview {
+            preview.hide();
+        }
+        if cancel {
             self.transfer.failed.store(true, SeqCst);
             DRAGDROP_S_CANCEL
-        } else if keys.0 & MK_LBUTTON.0 == 0 {
+        } else {
             self.transfer.released.store(true, SeqCst);
             DRAGDROP_S_DROP
-        } else {
-            S_OK
         }
     }
 
     fn GiveFeedback(&self, _: DROPEFFECT) -> HRESULT {
+        if let Some(preview) = &self.preview {
+            preview.follow();
+        }
         DRAGDROP_S_USEDEFAULTCURSORS
     }
 }
@@ -130,7 +147,9 @@ struct Transfer {
     fetch: Box<Fetch>,
     finish: Box<dyn Fn(bool) + Send + Sync>,
     released: AtomicBool,
+    returned: AtomicBool,
     dropped: AtomicBool,
+    finished: AtomicBool,
     failed: AtomicBool,
     async_mode: AtomicBool,
     operation: AtomicU8,
@@ -153,7 +172,9 @@ impl Transfer {
             fetch,
             finish,
             released: AtomicBool::new(false),
+            returned: AtomicBool::new(false),
             dropped: AtomicBool::new(false),
+            finished: AtomicBool::new(false),
             failed: AtomicBool::new(false),
             async_mode: AtomicBool::new(true),
             operation: AtomicU8::new(IDLE),
@@ -191,6 +212,38 @@ impl Transfer {
         self.load(index)
     }
 
+    fn drag_returned(&self, result: HRESULT, effect: DROPEFFECT) {
+        if result != DRAGDROP_S_DROP {
+            self.failed.store(true, SeqCst);
+        }
+        self.dropped.store(
+            result == DRAGDROP_S_DROP && effect == DROPEFFECT_COPY,
+            SeqCst,
+        );
+        self.returned.store(true, SeqCst);
+        self.try_finish();
+    }
+
+    // EndOperation can arrive on either side of DoDragDrop's return. Neither
+    // implies Release: Explorer can retain streams for previews or indexing.
+    // End the worker's busy state once, but let each reader keep its spool.
+    fn try_finish(&self) {
+        if !self.returned.load(SeqCst) {
+            return;
+        }
+        let operation = self.operation.load(SeqCst);
+        if operation == RUNNING && !self.failed.load(SeqCst) {
+            return;
+        }
+        self.notify(operation == ENDED && self.dropped.load(SeqCst) && !self.failed.load(SeqCst));
+    }
+
+    fn notify(&self, verified: bool) {
+        if !self.finished.swap(true, SeqCst) {
+            (self.finish)(verified);
+        }
+    }
+
     fn complete(&self) -> bool {
         // This only permits *verification*. HDROP has no per-file receipt,
         // so the worker must still check the real destination before removal.
@@ -200,11 +253,8 @@ impl Transfer {
 
 impl Drop for Transfer {
     fn drop(&mut self) {
-        let verified = self.dropped.load(SeqCst)
-            && self.operation.load(SeqCst) == ENDED
-            && !self.failed.load(SeqCst)
-            && self.complete();
-        (self.finish)(verified);
+        // Setup failed before the drag started.
+        self.notify(false);
     }
 }
 
@@ -212,6 +262,14 @@ impl Drop for Transfer {
 struct Data {
     transfer: Arc<Transfer>,
     formats: data::Formats,
+}
+
+impl Drop for Data {
+    fn drop(&mut self) {
+        // A target abandoned extraction without EndOperation. Its streams
+        // may still be alive, but cannot provide a successful receipt.
+        self.transfer.notify(false);
+    }
 }
 
 impl IDataObjectAsyncCapability_Impl for Data_Impl {
@@ -224,7 +282,8 @@ impl IDataObjectAsyncCapability_Impl for Data_Impl {
     }
     fn StartOperation(&self, _: Ref<IBindCtx>) -> Result<()> {
         let t = &self.transfer;
-        if !t.async_mode.load(SeqCst)
+        if t.returned.load(SeqCst)
+            || !t.async_mode.load(SeqCst)
             || t.operation
                 .compare_exchange(IDLE, RUNNING, SeqCst, SeqCst)
                 .is_err()
@@ -239,13 +298,18 @@ impl IDataObjectAsyncCapability_Impl for Data_Impl {
     }
     fn EndOperation(&self, status: HRESULT, _: Ref<IBindCtx>, effect: u32) -> Result<()> {
         let t = &self.transfer;
-        if t.operation.swap(ENDED, SeqCst) != RUNNING
-            || status != S_OK
-            || effect != DROPEFFECT_COPY.0
-            || !t.complete()
-        {
+        // Publish the outcome before ENDED, so a concurrent drag return
+        // cannot offer removal for a failed or partial copy.
+        if status != S_OK || effect != DROPEFFECT_COPY.0 || !t.complete() {
             t.failed.store(true, SeqCst);
         }
+        if t.operation
+            .compare_exchange(RUNNING, ENDED, SeqCst, SeqCst)
+            .is_err()
+        {
+            return Err(E_UNEXPECTED.into());
+        }
+        t.try_finish();
         Ok(())
     }
 }

@@ -140,6 +140,12 @@ export component App inherits MaterialWindow {
             changed panel => { if Ui.panel == Panel.none { self.focus(); } }
             // Only handle shortcuts that the focused control didn't consume.
             key-pressed(event) => {
+                if event.text == Key.Delete && !event.modifiers.control && !event.modifiers.meta &&
+                    !event.modifiers.alt && !Ui.filter-focused && Ui.page == Page.files &&
+                    Ui.panel == Panel.none && Ui.can-delete && !Ui.busy && !Ui.dragging && !Ui.sweeping {
+                    Ui.request-delete();
+                    return accept;
+                }
                 if Ui.username != "" && Ui.panel == Panel.none && !Ui.busy &&
                     (Ui.page == Page.files || Ui.page == Page.shared) &&
                     (event.modifiers.control || event.modifiers.meta) && (event.text == "a" || event.text == "A") {

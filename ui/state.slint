@@ -1,7 +1,7 @@
 export enum Page { files, shared, search, chat, account }
 export enum Panel {
     none, info, folder, rename, move, remove, share, pick, upload, save, transfer, revoke,
-    preview, scope, copies, links, exported
+    preview, scope, copies, links, exported, remove-selection
 }
 export enum Action {
     files, shared, search, chat, account, refresh, up, open, details, folder, rename, remove,
@@ -20,7 +20,7 @@ export struct Entry {
     indexing: string, index-label: string, method: string, index-error: string,
     can-index: bool, offset: string, can-preview: bool,
 }
-export enum Batch { move, search, copy }
+export enum Batch { move, search, copy, remove }
 export enum LinkCreation { unknown, enabled, disabled }
 export struct TextRange { start: int, end: int }
 export struct CopyRow {
@@ -61,6 +61,10 @@ export global Ui {
     in property <int> revision;
     in property <bool> can-move;
     in property <bool> can-copy;
+    in property <bool> can-delete;
+    in-out property <bool> filter-focused;
+    in-out property <[Entry]> delete-items;
+    callback request-delete();
     in property <bool> copying;
     in property <int> source-count;
     in property <bool> valid-destination;
@@ -110,7 +114,7 @@ export global Ui {
     in property <bool> remembered;
     in property <bool> windows;
     in property <bool> exporting;
-    callback export-item(string, int);
+    callback export-item(string, int, image, brush);
     callback export-decision(bool);
     callback connect(string, string, string, bool, bool);
     callback forget();
@@ -146,6 +150,7 @@ export global Ui {
     callback handle-drop(data-transfer, string, bool) -> bool;
     changed page => { if self.page != Page.files && self.page != Page.shared { self.mark-ids([]); } }
     changed panel => {
+        if self.panel != Panel.remove-selection { self.delete-items = []; }
         if self.panel != Panel.preview { self.clear-preview(); }
         if self.panel != Panel.links {
             self.link-url = "";

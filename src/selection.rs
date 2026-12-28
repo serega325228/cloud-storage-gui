@@ -118,14 +118,16 @@ impl Selection {
         true
     }
 
-    fn reconcile(&mut self, rows: &ModelRc<Entry>) -> (bool, bool) {
+    fn reconcile(&mut self, rows: &ModelRc<Entry>) -> (bool, bool, bool) {
         let mut owned = true;
         let mut shared = true;
+        let mut complete = true;
         let mut present = HashSet::with_capacity(self.ids.len());
         if !self.ids.is_empty() {
             for row in rows.iter().filter(|row| self.ids.contains(&row.id)) {
-                owned &= row.owned && row.complete;
-                shared &= !row.owned && row.complete;
+                owned &= row.owned;
+                shared &= !row.owned;
+                complete &= row.complete;
                 present.insert(row.id);
             }
         }
@@ -133,14 +135,17 @@ impl Selection {
         if self.sweep.is_none() {
             self.anchor = self.anchor.take().filter(|id| self.ids.contains(id));
         }
+        let can_delete = owned && !self.ids.is_empty();
         (
-            owned && !self.ids.is_empty(),
-            shared && (1..=100).contains(&self.ids.len()),
+            can_delete && complete,
+            shared && complete && (1..=100).contains(&self.ids.len()),
+            can_delete,
         )
     }
 
     fn publish(&mut self, ui: &Ui<'_>) {
-        let (can_move, can_copy) = self.reconcile(&ui.get_visible_entries());
+        let (can_move, can_copy, can_delete) = self.reconcile(&ui.get_visible_entries());
+        ui.set_can_delete(can_delete);
         ui.set_can_move(can_move);
         ui.set_can_copy(can_copy);
         ui.set_marked_count(self.ids.len() as i32);
@@ -291,13 +296,49 @@ pub(super) fn bind(window: &App, send: impl Fn(Request) + 'static) {
     });
     let weak = window.as_weak();
     let state = selection.clone();
+    ui.on_request_delete(move || {
+        let app = weak.unwrap();
+        let ui = app.global::<Ui>();
+        if ui.get_busy()
+            || ui.get_sweeping()
+            || ui.get_dragging()
+            || ui.get_page() != Page::Files
+            || !ui.get_can_delete()
+            || !matches!(ui.get_panel(), Panel::None | Panel::Info)
+        {
+            return;
+        }
+        // Freeze the exact rows shown in the confirmation. A copy finishing
+        // in the background can refresh the listing while the sheet is open.
+        let selection = state.borrow();
+        let items = crate::presentation::model(
+            ui.get_visible_entries()
+                .iter()
+                .filter(|row| selection.ids.contains(&row.id)),
+        );
+        if items.row_count() == selection.ids.len() && items.row_count() > 0 {
+            ui.set_delete_items(items);
+            ui.invoke_show(Panel::RemoveSelection);
+        }
+    });
+    let weak = window.as_weak();
+    let state = selection.clone();
     let send = Rc::new(send);
     let submit = send.clone();
     ui.on_batch(move |operation| {
         let app = weak.unwrap();
-        let ids = state
-            .borrow()
-            .snapshot(&app.global::<Ui>().get_visible_entries());
+        let ui = app.global::<Ui>();
+        let ids = if operation == Batch::Remove {
+            if ui.get_panel() != Panel::RemoveSelection || ui.get_page() != Page::Files {
+                return;
+            }
+            ui.get_delete_items()
+                .iter()
+                .map(|item| item.id.into())
+                .collect()
+        } else {
+            state.borrow().snapshot(&ui.get_visible_entries())
+        };
         submit(Request::Batch(operation, ids, None));
     });
     ui.on_drag_data(payload);
@@ -382,7 +423,7 @@ mod tests {
         s.click(&list, "c".into(), false, true);
         assert_eq!(s.snapshot(&list), ["b", "a", "c"]);
         let filtered = rows(&["c", "z", "b"]);
-        assert_eq!(s.reconcile(&filtered), (true, false));
+        assert_eq!(s.reconcile(&filtered), (true, false, true));
         assert_eq!(s.snapshot(&list), ["b", "c"]);
         s.click(&filtered, "c".into(), false, true);
         assert_eq!(s.snapshot(&filtered), ["c", "z", "b"]);
@@ -398,11 +439,11 @@ mod tests {
         s.begin("a".into(), false);
         assert!(s.extend(&list, "partial".into()));
         assert_eq!(s.snapshot(&list), ["a", "c", "partial"]);
-        assert_eq!(s.reconcile(&list), (false, false));
+        assert_eq!(s.reconcile(&list), (false, false, true));
         assert!(!s.extend(&list, "partial".into()));
         s.extend(&list, "b".into());
         assert_eq!(s.snapshot(&list), ["b", "a"]);
-        assert_eq!(s.reconcile(&list), (true, false));
+        assert_eq!(s.reconcile(&list), (true, false, true));
         s.finish(true);
         s.click(&list, "c".into(), false, true);
         assert_eq!(s.snapshot(&list), ["a", "c"]);
@@ -449,7 +490,7 @@ mod tests {
             let mut s = Selection::default();
             s.click(&list, "a".into(), true, false);
             s.click(&list, id.into(), false, false);
-            assert_eq!(s.reconcile(&list), (false, false));
+            assert_eq!(s.reconcile(&list), (false, false, id == "partial"));
             assert_eq!(s.snapshot(&list), ["a", id]);
         }
     }

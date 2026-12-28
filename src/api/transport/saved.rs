@@ -8,6 +8,22 @@ const NOT_SAVED: &str =
     "Sign-in could not be saved securely. You’ll need to sign in again next time.";
 const NOT_CLEARED: &str = "Could not forget the saved sign-in. Unlock secure storage, close other instances and try again.";
 
+pub(super) enum Persistence {
+    Temporary,
+    Remember(Vault),
+    // Keep ownership until deletion succeeds, without authorizing another write.
+    ForgetPending(Vault),
+}
+
+impl Persistence {
+    fn vault(&self) -> Option<&Vault> {
+        match self {
+            Self::Temporary => None,
+            Self::Remember(vault) | Self::ForgetPending(vault) => Some(vault),
+        }
+    }
+}
+
 // No Debug implementation: this is the only persistent credential payload.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -80,7 +96,7 @@ impl Client {
         drop(value);
         let url = bound_base(&saved, configured)?;
         let mut client = Self::new(url.as_str())?;
-        client.vault = Some(vault);
+        client.persistence = Persistence::Remember(vault);
         let account = client.rotate(saved)?;
         Ok(Some((client, account)))
     }
@@ -89,7 +105,7 @@ impl Client {
         self.base.as_str()
     }
     pub(crate) fn remembered(&self) -> bool {
-        self.vault.is_some()
+        self.persistence.vault().is_some()
     }
     pub(crate) fn storage_warning(&mut self) -> Option<&'static str> {
         self.storage_warning.take()
@@ -102,8 +118,14 @@ impl Client {
     }
 
     pub(crate) fn forget(&mut self) -> Result<()> {
-        if let Some(vault) = self.vault.take() {
-            vault.clear().map_err(|_| anyhow!(NOT_CLEARED))?;
+        match std::mem::replace(&mut self.persistence, Persistence::Temporary) {
+            Persistence::Temporary => {}
+            Persistence::Remember(vault) | Persistence::ForgetPending(vault) => {
+                if vault.clear().is_err() {
+                    self.persistence = Persistence::ForgetPending(vault);
+                    return Err(anyhow!(NOT_CLEARED));
+                }
+            }
         }
         Ok(())
     }
@@ -125,7 +147,7 @@ impl Client {
         }
         if remember {
             if can_save(&self.base) {
-                self.vault = Some(vault);
+                self.persistence = Persistence::Remember(vault);
                 self.save_session();
             } else {
                 self.storage_warning = Some(
@@ -136,7 +158,8 @@ impl Client {
     }
 
     fn save_session(&mut self) {
-        let (Some(vault), Some(session)) = (&self.vault, &self.session) else {
+        let (Persistence::Remember(vault), Some(session)) = (&self.persistence, &self.session)
+        else {
             return;
         };
         let saved = Saved {
@@ -159,7 +182,7 @@ impl Client {
         let next = exchange(
             &previous,
             || {
-                if let Some(vault) = &self.vault {
+                if let Some(vault) = self.persistence.vault() {
                     vault.clear().map_err(|_| anyhow!(NOT_CLEARED))?;
                 }
                 Ok(())
@@ -174,6 +197,9 @@ impl Client {
                 .map_err(|_| anyhow!("Could not renew this session. Sign in again."))
             },
         )?;
+        if matches!(self.persistence, Persistence::ForgetPending(_)) {
+            self.persistence = Persistence::Temporary;
+        }
         self.user_id.clone_from(&next.account.user_id);
         self.session = Some(next.session);
         self.save_session();
@@ -241,7 +267,12 @@ mod tests {
             ("one", "other", false, false),
             ("one", "device", true, false),
         ] {
-            let grant=serde_json::from_value(serde_json::json!({"username":"name","user_id":user,"session_id":device,"access_token":"access","refresh_token":if same {"previous"} else {"replacement"},"expires_in":600})).unwrap();
+            let grant = serde_json::from_value(serde_json::json!({
+                "username": "name", "user_id": user, "session_id": device,
+                "access_token": "access", "expires_in": 600,
+                "refresh_token": if same { "previous" } else { "replacement" },
+            }))
+            .unwrap();
             assert_eq!(exchange(&saved(), || Ok(()), || Ok(grant)).is_ok(), valid);
         }
     }

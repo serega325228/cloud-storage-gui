@@ -240,12 +240,73 @@ mod tests {
     use std::{io::Write, sync::mpsc};
 
     #[test]
+    fn synchronous_drop_releases_worker_while_word_stream_is_still_open() {
+        let (tx, rx) = mpsc::channel();
+        let transfer = Transfer::new(
+            vec![("report.docx".into(), 5)],
+            false,
+            Box::new(|_| unreachable!()),
+            Box::new(move |result| tx.send(result).unwrap()),
+        );
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(b"hello").unwrap();
+        file.rewind().unwrap();
+        let stream = from_file(&transfer, 0, 0, file).unwrap();
+        transfer.drag_returned(DRAGDROP_S_DROP, DROPEFFECT_COPY);
+        assert!(!rx.try_recv().unwrap());
+        let mut bytes = [0; 5];
+        unsafe {
+            assert_eq!(stream.Read(bytes.as_mut_ptr().cast(), 5, None), S_OK);
+        }
+        assert_eq!(&bytes, b"hello");
+        drop(stream);
+        drop(transfer);
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
+    }
+
+    #[test]
+    fn cancel_while_waiting_for_explorer_cannot_offer_late_removal() {
+        let (tx, rx) = mpsc::channel();
+        let transfer = Transfer::new(
+            vec![("report.docx".into(), 5)],
+            false,
+            Box::new(|_| unreachable!()),
+            Box::new(move |result| tx.send(result).unwrap()),
+        );
+        let operation: IDataObjectAsyncCapability = Data {
+            transfer: transfer.clone(),
+            formats: data::Formats::new().unwrap(),
+        }
+        .into();
+        ACTIVE.replace(Arc::downgrade(&transfer));
+        unsafe { operation.StartOperation(None).unwrap() };
+        transfer.drag_returned(DRAGDROP_S_DROP, DROPEFFECT_COPY);
+        cancel();
+        assert!(!rx.try_recv().unwrap());
+        unsafe {
+            operation
+                .EndOperation(S_OK, None, DROPEFFECT_COPY.0)
+                .unwrap()
+        };
+        drop(operation);
+        drop(transfer);
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
+    }
+
+    #[test]
     fn only_a_complete_successful_async_read_can_offer_removal() {
-        for (reread, status, expected) in [
-            (false, S_OK, false),
-            (true, E_ABORT, false),
-            (true, S_FALSE, false),
-            (true, S_OK, true),
+        for (reread, status, early_end, expected) in [
+            (false, S_OK, false, false),
+            (true, E_ABORT, false, false),
+            (true, S_FALSE, false, false),
+            (true, S_OK, false, true),
+            (true, S_OK, true, true),
         ] {
             let (tx, rx) = mpsc::channel();
             let t = Transfer::new(
@@ -263,10 +324,12 @@ mod tests {
             file.write_all(b"hello").unwrap();
             file.rewind().unwrap();
             let stream = from_file(&t, 0, 0, file).unwrap();
-            t.dropped.store(true, SeqCst);
-            drop(t);
             unsafe {
                 operation.StartOperation(None).unwrap();
+                if !early_end {
+                    t.drag_returned(DRAGDROP_S_DROP, DROPEFFECT_COPY);
+                }
+                assert!(rx.try_recv().is_err());
                 // Inspecting a suffix (or seeking to EOF) cannot certify a copy.
                 stream.Seek(-2, STREAM_SEEK_END, None).unwrap();
                 let mut bytes = [0u8; 6];
@@ -288,10 +351,27 @@ mod tests {
                     .EndOperation(status, None, DROPEFFECT_COPY.0)
                     .unwrap();
             }
-            drop(operation);
-            assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
-            drop(stream);
+            if early_end {
+                assert!(rx.try_recv().is_err());
+                t.drag_returned(DRAGDROP_S_DROP, DROPEFFECT_COPY);
+            }
+            // Retaining both COM objects must not keep the app busy.
             assert_eq!(rx.try_recv().unwrap(), expected);
+            if expected {
+                let mut bytes = [0; 5];
+                unsafe {
+                    stream.Seek(0, STREAM_SEEK_SET, None).unwrap();
+                    assert_eq!(stream.Read(bytes.as_mut_ptr().cast(), 5, None), S_OK);
+                }
+                assert_eq!(&bytes, b"hello");
+            }
+            drop(operation);
+            drop(stream);
+            drop(t);
+            assert!(matches!(
+                rx.try_recv(),
+                Err(mpsc::TryRecvError::Disconnected)
+            ));
         }
     }
 }

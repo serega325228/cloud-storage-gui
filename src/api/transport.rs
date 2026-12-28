@@ -17,7 +17,7 @@ use super::{Account, Device};
 use crate::vault::Vault;
 
 mod saved;
-use saved::Saved;
+use saved::{Persistence, Saved};
 
 pub struct Client {
     base: Url,
@@ -25,7 +25,7 @@ pub struct Client {
     pub(super) capabilities: Capabilities,
     session: Option<Session>,
     user_id: String,
-    vault: Option<Vault>,
+    persistence: Persistence,
     storage_warning: Option<&'static str>,
 }
 
@@ -227,7 +227,7 @@ impl Client {
             capabilities: Capabilities::default(),
             session: None,
             user_id: String::new(),
-            vault: None,
+            persistence: Persistence::Temporary,
             storage_warning: None,
         })
     }
@@ -353,7 +353,17 @@ impl Client {
     pub fn logout(&mut self) -> Result<()> {
         // Disarm persistence before send: logout itself can trigger renewal.
         let local = self.forget();
-        let result = self.send(self.request(Method::POST, &["auth", "logout"]));
+        let request = self.request(Method::POST, &["auth", "logout"]);
+        let result = if local.is_err() {
+            // The store might still contain this token. Revoke using only
+            // the access token; never rotate or save during a failed logout.
+            self.session
+                .as_ref()
+                .context("Sign in to continue")
+                .and_then(|session| checked(transmit(request.bearer_auth(&session.access_token))?))
+        } else {
+            self.send(request)
+        };
         self.session = None;
         local?;
         result.map(|_| ()).map_err(|_| anyhow!("Signed out locally. The server could not confirm revocation. Check your sessions after signing in again."))

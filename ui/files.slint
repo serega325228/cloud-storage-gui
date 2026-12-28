@@ -56,6 +56,12 @@ component SelectionBar inherits VerticalLayout {
             clicked => { Ui.batch(Ui.page == Page.files ? Batch.move : Batch.copy); }
         }
         if !root.narrow : SelectionActions { }
+        if Ui.page == Page.files : IconButton {
+            accessible-label: "Delete selected"; tooltip: "Delete selected";
+            icon: @image-url("icons/trash-2.svg"); has-error: true;
+            enabled: Ui.can-delete && !Ui.busy;
+            clicked => { Ui.request-delete(); }
+        }
     }
 }
 
@@ -115,7 +121,7 @@ component FileRow inherits Rectangle {
                     spacing: root.width < 345px ? 8px : 14px;
                     Rectangle {
                         width: 28px;
-                        FileGlyph { kind: root.item.kind; }
+                        glyph := FileGlyph { kind: root.item.kind; }
                         if Ui.windows : TouchArea {
                             mouse-cursor: grab;
                             accessible-role: image;
@@ -130,7 +136,7 @@ component FileRow inherits Rectangle {
                             }
                             moved => {
                                 if self.pressed && self.source != "" && (abs(self.mouse-x - self.pressed-x) > 5px || abs(self.mouse-y - self.pressed-y) > 5px) {
-                                    Ui.export-item(self.source, self.revision);
+                                    Ui.export-item(self.source, self.revision, glyph.source, glyph.colorize);
                                     self.source = "";
                                 }
                             }
@@ -161,7 +167,7 @@ component FileRow inherits Rectangle {
             enabled: root.item.owned && root.item.complete && (!root.marked || Ui.can-move) && !Ui.sweeping;
             data: Ui.drag-data(root.item.id, Ui.revision);
             allow-move: true;
-            drag-image: @image-url("icons/folder-input.svg");
+            drag-image: glyph.source;
             changed dragging => { Ui.dragging = self.dragging; }
             if self.enabled : TouchArea {
                 mouse-cursor: grab;
@@ -203,6 +209,7 @@ component FileToolbar inherits HorizontalLayout {
     height: 56px;
     filter := TextField {
         label: "Filter by name"; accessible-label: "Filter by name"; text <=> Ui.filter;
+        changed has-focus => { Ui.filter-focused = self.has-focus; }
         horizontal-stretch: 1;
     }
     if Ui.filter != "" : IconButton {

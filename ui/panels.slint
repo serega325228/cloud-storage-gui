@@ -1,5 +1,5 @@
 import { ScrollView, TextField, IconButton, FilledButton, OutlineButton, TextButton, CheckBox, CheckState, LinearProgressIndicator, CircularProgressIndicator, MaterialPalette } from "@material";
-import { Ui, Action, Panel } from "state.slint";
+import { Ui, Action, Batch, Panel } from "state.slint";
 import { TextPreview } from "text.slint";
 import { ScopePicker } from "scope.slint";
 import { CopyJobs, CopyIndexPicker, IndexChoice } from "copies.slint";
@@ -7,6 +7,7 @@ import { Links, SharingTabs } from "links.slint";
 import { Style, Rule, Glyph, Label, Description, Small, Command, FileGlyph, HitArea, Notice } from "common.slint";
 
 component FileActions inherits VerticalLayout {
+    private property <bool> group: Ui.marked-count > 1 && Ui.marked(Ui.selected.id, Ui.revision);
     spacing: 4px;
     HorizontalLayout {
         spacing: 12px; padding-bottom: 12px;
@@ -35,7 +36,9 @@ component FileActions inherits VerticalLayout {
         label: "Preview"; icon: @image-url("icons/eye.svg"); clicked => { Ui.act(Action.preview); }
     }
     if !Ui.selected.owned && Ui.selected.complete : Command {
-        label: "Make a copy"; icon: @image-url("icons/folder-input.svg"); clicked => { Ui.act(Action.copy); }
+        label: root.group ? "Copy selected" : "Make a copy"; icon: @image-url("icons/folder-input.svg");
+        enabled: !root.group || Ui.can-copy;
+        clicked => { if root.group { Ui.batch(Batch.copy); } else { Ui.act(Action.copy); } }
     }
     if !Ui.selected.folder && Ui.selected.complete : Command {
         label: "Download"; icon: @image-url("icons/download.svg");
@@ -61,9 +64,17 @@ component FileActions inherits VerticalLayout {
     if Ui.selected.owned : VerticalLayout {
         spacing: 4px;
         Command { label: "Rename"; icon: @image-url("icons/pencil.svg"); clicked => { Ui.show(Panel.rename); } }
-        if Ui.selected.complete : Command { label: "Move"; icon: @image-url("icons/folder-input.svg"); arrow: true; clicked => { Ui.act(Action.move); } }
+        if Ui.selected.complete : Command {
+            label: root.group ? "Move selected" : "Move"; icon: @image-url("icons/folder-input.svg"); arrow: true;
+            enabled: !root.group || Ui.can-move;
+            clicked => { if root.group { Ui.batch(Batch.move); } else { Ui.act(Action.move); } }
+        }
         Rule { }
-        Command { label: "Delete"; icon: @image-url("icons/trash-2.svg"); danger: true; clicked => { Ui.show(Panel.remove); } }
+        Command {
+            label: root.group ? "Delete selected" : "Delete"; icon: @image-url("icons/trash-2.svg"); danger: true;
+            enabled: !root.group || Ui.can-delete;
+            clicked => { if root.group { Ui.request-delete(); } else { Ui.show(Panel.remove); } }
+        }
     }
 }
 
@@ -209,13 +220,33 @@ component TransferPanel inherits VerticalLayout {
 component Confirmation inherits VerticalLayout {
     spacing: 16px;
     private property <bool> revoke: Ui.panel == Panel.revoke;
-    Description { text: revoke ? "This will immediately sign out the session " + Ui.revoke-id + "." : "Permanently delete “" + Ui.selected.name + "”? This cannot be undone."; }
+    private property <bool> batch: Ui.panel == Panel.remove-selection;
+    private property <int> count: Ui.delete-items.length;
+    Description {
+        text: root.revoke ? "This will immediately sign out the session " + Ui.revoke-id + "." :
+            root.batch && root.count > 1 ? "Permanently delete " + root.count + " selected items? This cannot be undone." :
+            "Permanently delete “" + (root.batch && root.count > 0 ? Ui.delete-items[0].name : Ui.selected.name) + "”? This cannot be undone.";
+    }
+    if root.batch && root.count > 1 : VerticalLayout {
+        spacing: 6px;
+        for i in min(3, root.count) : HorizontalLayout {
+            spacing: 10px;
+            FileGlyph { kind: Ui.delete-items[i].kind; side: 22px; }
+            Label { text: Ui.delete-items[i].name; horizontal-stretch: 1; }
+        }
+        if root.count > 3 : Small { text: "And " + (root.count - 3) + " more"; }
+    }
     HorizontalLayout {
         spacing: 8px; alignment: end;
-        TextButton { text: "Cancel"; clicked => { Ui.dismiss(); } }
+        TextButton { text: "Cancel"; enabled: !Ui.busy; clicked => { Ui.dismiss(); } }
         FilledButton {
             text: root.revoke ? "Revoke" : "Delete";
-            clicked => { if root.revoke { Ui.perform(Action.revoke, Ui.revoke-id); } else { Ui.act(Action.remove); } }
+            enabled: !Ui.busy && (!root.batch || root.count > 0);
+            clicked => {
+                if root.revoke { Ui.perform(Action.revoke, Ui.revoke-id); }
+                else if root.batch { Ui.batch(Batch.remove); }
+                else { Ui.act(Action.remove); }
+            }
         }
     }
 }
@@ -244,7 +275,7 @@ export component Panels inherits Rectangle {
         Ui.panel == Panel.preview ? "Preview" : Ui.panel == Panel.scope ? "Choose locations" :
         Ui.panel == Panel.copies ? "Copies" : Ui.panel == Panel.move ? (Ui.copying ? "Make a copy" : "Move to") :
         Ui.panel == Panel.share || Ui.panel == Panel.links ? "Share" :
-        Ui.panel == Panel.remove ? "Delete permanently" : Ui.panel == Panel.revoke ? "Revoke session" :
+        Ui.panel == Panel.remove || Ui.panel == Panel.remove-selection ? "Delete permanently" : Ui.panel == Panel.revoke ? "Revoke session" :
         Ui.panel == Panel.save ? "Download" : Ui.panel == Panel.transfer ? (Ui.busy ? "Transfer" : "Transfer paused") :
         Ui.panel == Panel.pick && Ui.resuming ? "Resume upload" : "Upload";
     private property <Panel> active: Ui.panel;
@@ -316,7 +347,7 @@ export component Panels inherits Rectangle {
                         TextButton { text: "Cancel"; clicked => { Ui.pause(); } }
                     }
                     if Ui.panel == Panel.transfer && !Ui.scanning : TransferPanel { }
-                    if Ui.panel == Panel.remove || Ui.panel == Panel.revoke : Confirmation { }
+                    if Ui.panel == Panel.remove || Ui.panel == Panel.remove-selection || Ui.panel == Panel.revoke : Confirmation { }
                 }
             }
         }

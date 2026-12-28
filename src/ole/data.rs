@@ -151,7 +151,11 @@ impl IDataObject_Impl for Data_Impl {
         // DragEnter can call GetData to probe a format. Do not fetch bytes,
         // or hand the app its own staged paths, while the button is down.
         let t = &self.transfer;
-        if !t.released.load(SeqCst) || t.failed.load(SeqCst) || t.operation.load(SeqCst) == ENDED {
+        if !t.released.load(SeqCst)
+            || t.failed.load(SeqCst)
+            || t.finished.load(SeqCst)
+            || t.operation.load(SeqCst) == ENDED
+        {
             return Err(E_ABORT.into());
         }
         self.render(f.lindex as usize)
@@ -165,10 +169,10 @@ impl IDataObject_Impl for Data_Impl {
         release: BOOL,
     ) -> Result<()> {
         let f = unsafe { format.as_ref() }.ok_or(E_POINTER)?;
+        let value = unsafe { medium.as_ref() }.ok_or(E_POINTER)?;
         if !self.formats.feedback.contains(&f.cfFormat) {
             return Err(DV_E_FORMATETC.into());
         }
-        let value = unsafe { medium.as_ref() }.ok_or(E_POINTER)?;
         let target = f.cfFormat == self.formats.feedback[3];
         let mut accepted = false;
         unsafe {
