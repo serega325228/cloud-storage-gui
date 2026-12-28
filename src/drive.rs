@@ -57,6 +57,31 @@ pub struct Drive {
 }
 
 impl Drive {
+    #[cfg(windows)]
+    pub(crate) fn export_fetch(
+        &mut self,
+        export: &mut crate::export::Export,
+        index: Option<usize>,
+        display: &Display,
+    ) -> Result<std::sync::Arc<crate::export::Staged>> {
+        export.fetch(&mut self.api, &self.user, index, display)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn remove_export(
+        &mut self,
+        export: &mut crate::export::Export,
+        display: &Display,
+    ) -> Result<()> {
+        let removed = export.remove(&mut self.api, &self.user);
+        self.invalidate_search(display);
+        let refreshed = self.refresh(display);
+        removed?;
+        refreshed?;
+        display.message("Cloud originals removed.");
+        Ok(())
+    }
+
     pub fn new(api: Client, user: String) -> Self {
         Self {
             api,
@@ -87,6 +112,13 @@ impl Drive {
         let reset = self.page != page || path.id() != self.path.id();
         self.page = page;
         self.path = path;
+        // A background copy may finish while Details is open. Refresh from
+        // the same full projection as the list, never a mutation receipt.
+        if let Some(selected) = self.selected.as_mut().filter(|n| n.kind == "folder")
+            && let Some(current) = nodes.iter().find(|n| n.id == selected.id)
+        {
+            selected.clone_from(current);
+        }
         let user = self.user.clone();
         let name = self.path.name().to_owned();
         let folder_id = self.path.id().unwrap_or_default().to_owned();
@@ -121,6 +153,12 @@ impl Drive {
                 ui.set_filter(Default::default());
             }
             ui.set_indexing(indexing);
+            if ui.get_panel() == Panel::Info && ui.get_selected().folder {
+                let id = ui.get_selected().id;
+                if let Some(current) = nodes.iter().find(|n| n.id == id.as_str()) {
+                    ui.set_selected(entry(current.clone(), &user));
+                }
+            }
             ui.set_entries(model(nodes.into_iter().map(|n| entry(n, &user))));
             ui.invoke_find(ui.get_filter());
         });
@@ -237,8 +275,7 @@ impl Drive {
         self.review_uploads(
             display,
             self.path.id().map(str::to_owned),
-            vec![source],
-            vec![],
+            crate::transfer::Tree::single(source),
         )
     }
 
@@ -276,7 +313,30 @@ impl Drive {
             }
             Action::Up => self.listing(display, self.page, self.path.up()),
             Action::Details | Action::Open => {
-                let node = self.api.details(&value)?;
+                let node = match self.api.details(&value) {
+                    Err(error)
+                        if Client::status(&error)
+                            .is_some_and(|s| matches!(s.as_u16(), 403 | 404)) =>
+                    {
+                        self.selected = None;
+                        display.update(|ui| {
+                            ui.set_selected(Default::default());
+                            ui.set_panel(Panel::None);
+                        });
+                        self.invalidate_search(display);
+                        if matches!(self.page, Page::Shared | Page::Files) {
+                            let _ = self.refresh(display);
+                        }
+                        anyhow::bail!(
+                            "This item is no longer available. Refresh and check your access."
+                        );
+                    }
+                    result => result?,
+                };
+                ensure!(
+                    node.id == value,
+                    "Invalid item returned by the storage server."
+                );
                 if action == Action::Open && node.kind == "folder" {
                     self.listing(display, self.page, self.path.enter(node))
                 } else {

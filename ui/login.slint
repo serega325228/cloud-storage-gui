@@ -1,4 +1,4 @@
-import { TextField, TextButton, FilledButton, ScrollView, IconButton } from "@material";
+import { TextField, TextButton, FilledButton, ScrollView, IconButton, CheckBox, CheckState } from "@material";
 import { Ui, Action } from "state.slint";
 import { Brand, Style, Label, Description, Notice } from "common.slint";
 
@@ -10,7 +10,7 @@ component LoginForm inherits VerticalLayout {
     spacing: 18px;
     alignment: start;
     function submit() {
-        if self.can-submit { Ui.connect(Ui.server, username.text, password.text, self.register); }
+        if self.can-submit { Ui.connect(Ui.server, username.text, password.text, self.register, stay.check-state == CheckState.checked); }
     }
 
     if root.narrow : Brand { }
@@ -63,6 +63,17 @@ component LoginForm inherits VerticalLayout {
             }
         }
     }
+    HorizontalLayout {
+        stay := CheckBox {
+            width: 48px; height: 48px; enabled: !Ui.busy;
+            accessible-label: "Stay signed in on this device";
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            Description { width: 100%; text: "Stay signed in on this device"; color: Style.ink; }
+            TouchArea { enabled: !Ui.busy; clicked => { stay.toggle(); } }
+        }
+    }
     if Ui.notice != "" : Notice { }
     VerticalLayout {
         spacing: 12px;
@@ -84,6 +95,10 @@ component LoginForm inherits VerticalLayout {
                 Ui.notice = "";
                 username.focus();
             }
+        }
+        TextButton {
+            text: "Forget saved account"; enabled: !Ui.busy; height: 44px;
+            clicked => { stay.check-state = CheckState.unchecked; Ui.forget(); }
         }
     }
 }

@@ -25,6 +25,16 @@ public final class CloudStorageActivity extends NativeActivity {
     // the URI and performs the provider queries and streaming copies itself.
     private CompletableFuture<Uri> pending;
 
+    // Called on the Rust worker. Only ciphertext crosses the filesystem boundary.
+    public byte[] protectSession(byte[] bytes, boolean encrypt) {
+        try {
+            return SessionKey.transform(bytes, encrypt);
+        } catch (Exception error) {
+            // Never propagate provider diagnostics or payloads through JNI.
+            return null;
+        }
+    }
+
     // Like choose(), this is called from the Rust worker, not the UI thread.
     public boolean sendText(String text, boolean share) {
         CompletableFuture<Boolean> result = new CompletableFuture<>();

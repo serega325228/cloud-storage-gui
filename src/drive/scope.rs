@@ -5,7 +5,7 @@ use slint::{Model, ModelRc, SharedString, VecModel};
 use super::{Drive, Trail};
 use crate::{
     Action, Display, Exchange, Location, Page, Panel, Ui,
-    api::{Client, Node, SourceLimit, Turn},
+    api::{Client, Node, SearchRecovery, SourceLimit, Turn},
     presentation::Groups,
 };
 
@@ -80,13 +80,10 @@ fn path_label(shared: bool, trail: &Trail) -> String {
 fn location(node: Node, user: &str, path: &SharedString, marked: bool) -> Location {
     // Two identically named direct grants can even have the same owner. Do not
     // follow their parent IDs: the parent may not be visible to this account.
+    let owner = crate::presentation::owner_label(&node, user);
     let detail = if node.owner_id == user {
-        path.clone()
+        format!("{path} · {owner}").into()
     } else {
-        let owner = node
-            .owner_username
-            .as_deref()
-            .unwrap_or("Owner unavailable");
         format!("{path} · {owner} · Item {:.8}", node.id).into()
     };
     Location {
@@ -464,8 +461,8 @@ impl Drive {
         };
         let page = match response {
             Ok(page) => page,
-            Err(error) => match Client::status(&error) {
-                Some(StatusCode::CONFLICT) if append => {
+            Err(error) => match error.downcast_ref::<SearchRecovery>() {
+                Some(SearchRecovery::Restart) => {
                     self.scope.continuation = None;
                     display.update(move |ui| {
                         clear_results(&ui);
@@ -474,13 +471,11 @@ impl Drive {
                     });
                     return Ok(());
                 }
-                Some(StatusCode::NOT_FOUND | StatusCode::FORBIDDEN) => {
+                Some(SearchRecovery::ReviewScope) => {
                     self.invalidate_search(display);
-                    anyhow::bail!(
-                        "A file or folder is no longer available. Review Choose locations before searching again."
-                    );
+                    return Err(error);
                 }
-                _ => return Err(error),
+                None => return Err(error),
             },
         };
 
@@ -542,7 +537,11 @@ mod tests {
         );
         file.owner_username = Some("María".into());
         let first = location(file.clone(), "me", &path, true);
-        assert_eq!(first.detail, "Shared with me · María · Item first");
+        assert_eq!(first.detail, "Shared with me · Owner: María · Item first");
+        assert_eq!(
+            location(file.clone(), "secret-id", &path, false).detail,
+            "Shared with me · Owner: you"
+        );
         file.id = "second".into();
         assert_ne!(first.detail, location(file, "me", &path, true).detail);
     }

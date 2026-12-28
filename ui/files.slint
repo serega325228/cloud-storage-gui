@@ -113,7 +113,30 @@ component FileRow inherits Rectangle {
                 }
                 HorizontalLayout {
                     spacing: root.width < 345px ? 8px : 14px;
-                    FileGlyph { kind: root.item.kind; }
+                    Rectangle {
+                        width: 28px;
+                        FileGlyph { kind: root.item.kind; }
+                        if Ui.windows : TouchArea {
+                            mouse-cursor: grab;
+                            accessible-role: image;
+                            accessible-label: "Drag " + root.item.name + " to Explorer";
+                            private property <string> source;
+                            private property <int> revision;
+                            pointer-event(event) => {
+                                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                                    self.source = root.item.id;
+                                    self.revision = Ui.revision;
+                                }
+                            }
+                            moved => {
+                                if self.pressed && self.source != "" && (abs(self.mouse-x - self.pressed-x) > 5px || abs(self.mouse-y - self.pressed-y) > 5px) {
+                                    Ui.export-item(self.source, self.revision);
+                                    self.source = "";
+                                }
+                            }
+                            clicked => { if self.source == root.item.id { Ui.row-pressed(self.source, false, false); } }
+                        }
+                    }
                     VerticalLayout {
                         alignment: center; spacing: 4px; horizontal-stretch: 1;
                         Label { text: root.item.name; font-weight: 550; }
@@ -230,10 +253,17 @@ component FileList inherits Rectangle {
     function row-at(y: length) -> int {
         return floor((y - list.content-y) / root.row-height);
     }
-    focus := FocusScope { focus-on-tab-navigation: false; }
+    // Keyboard destination only. A full-size FocusScope intercepts presses
+    // meant for the checkbox, grip and overflow button outside the sweep.
+    focus := FocusScope {
+        width: 0px; height: 0px;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+    }
     sweep := TouchArea {
         enabled: !Ui.mobile && !Ui.dragging && !Ui.busy && Ui.panel == Panel.none;
-        x: 48px; width: max(0px, list.visible-width - 96px - root.handle-width);
+        x: Ui.windows ? 76px : 48px;
+        width: max(0px, list.visible-width - self.x - 48px - root.handle-width);
         height: list.visible-height;
         mouse-cursor: pointer;
         private property <bool> selecting;
@@ -392,6 +422,7 @@ export component Files inherits Rectangle {
         }
         PageTitle {
             title: root.location;
+            if Ui.windows && root.wide : Small { text: "Drag icons to Explorer"; width: 150px; }
             CopiesButton { }
             IconButton { accessible-label: "Refresh"; icon: @image-url("icons/refresh-cw.svg"); clicked => { Ui.act(Action.refresh); } }
         }

@@ -8,6 +8,18 @@ fn main() {
         .embed_resources(slint_build::EmbedResourcesKind::EmbedFiles);
     slint_build::compile_with_config("ui/app.slint", config).unwrap();
 
+    if matches!(
+        env::var("CARGO_CFG_TARGET_OS").as_deref(),
+        Ok("ios" | "macos")
+    ) {
+        println!("cargo:rerun-if-changed=src/vault/keychain.m");
+        cc::Build::new()
+            .file("src/vault/keychain.m")
+            .flag("-fobjc-arc")
+            .compile("cloud_keychain");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+        println!("cargo:rustc-link-lib=framework=Security");
+    }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
         println!("cargo:rerun-if-changed=ios/DocumentPicker.m");
         cc::Build::new()

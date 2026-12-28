@@ -31,7 +31,9 @@ fn android_main(app: AndroidApp) {
     result.expect("Cloud Storage failed");
 }
 
-fn with_activity<T>(call: impl FnOnce(&mut Env<'_>, &JObject<'static>) -> Result<T>) -> Result<T> {
+pub(crate) fn with_activity<T>(
+    call: impl FnOnce(&mut Env<'_>, &JObject<'static>) -> Result<T>,
+) -> Result<T> {
     let activity = ACTIVITY
         .lock()
         .unwrap()

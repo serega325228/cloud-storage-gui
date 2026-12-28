@@ -174,6 +174,13 @@ pub fn bind(app: &crate::App) {
                             let mut data = DataTransfer::default();
                             data.set_file_paths(paths);
                             dispatch(app.window(), p, data, true);
+                        } else {
+                            let ui = app.global::<crate::Ui>();
+                            ui.set_error(true);
+                            ui.set_notice(
+                                "Could not locate the drop. Drop the items again over My files."
+                                    .into(),
+                            );
                         }
                         WindowInner::from_pub(app.window())
                             .process_drag_event(BackendDragEvent::Leave);

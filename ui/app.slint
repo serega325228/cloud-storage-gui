@@ -91,7 +91,15 @@ component Workspace inherits Rectangle {
     if Ui.busy && Ui.panel == Panel.none : Rectangle {
         background: #ffffff66;
         TouchArea { }
-        CircularProgressIndicator { height: 42px; indeterminate: true; }
+        VerticalLayout {
+            alignment: center; spacing: 10px;
+            CircularProgressIndicator { height: 42px; indeterminate: true; }
+            if Ui.exporting : HorizontalLayout {
+                alignment: center;
+                Label { text: "Copying to Explorer"; }
+                IconButton { accessible-label: "Cancel export"; icon: @image-url("icons/x.svg"); clicked => { Ui.pause(); } }
+            }
+        }
     }
 }
 
@@ -142,6 +150,7 @@ export component App inherits MaterialWindow {
             }
             capture-key-pressed(event) => {
                 if event.text == Key.Escape || event.text == Key.Back {
+                    if Ui.exporting { Ui.pause(); return accept; }
                     if Ui.panel != Panel.none {
                         if !Ui.busy {
                             self.focus();

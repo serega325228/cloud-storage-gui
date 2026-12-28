@@ -15,22 +15,34 @@ mod android;
 mod api;
 mod clipboard;
 mod drive;
+#[cfg(windows)]
+mod explorer;
+#[cfg(any(windows, test))]
+mod export;
 #[cfg(target_os = "ios")]
 mod ios;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod native_drop;
+#[cfg(windows)]
+mod ole;
 mod presentation;
 mod selection;
 mod transfer;
+mod vault;
 
 slint::include_modules!();
 
 enum Request {
+    Restore(Option<String>),
+    Forget,
+    #[cfg(windows)]
+    Explorer(explorer::Command),
     Connect {
         server: String,
         username: String,
         password: String,
         register: bool,
+        remember: bool,
     },
     Perform(Action, String),
     DropFiles(Vec<std::path::PathBuf>, Option<String>),
@@ -64,6 +76,9 @@ impl Display {
     fn clear(&self) {
         self.update(|ui| {
             ui.set_username(Default::default());
+            ui.set_user_id(Default::default());
+            ui.set_remembered(false);
+            ui.set_exporting(false);
             ui.set_initial(Default::default());
             ui.set_panel(Panel::None);
             ui.set_page(Page::Files);
@@ -97,6 +112,10 @@ impl Display {
             ui.set_upload_items(Default::default());
             ui.set_upload_rejected(Default::default());
             ui.set_upload_eligible(0);
+            ui.set_upload_summary(Default::default());
+            ui.set_upload_progress(Default::default());
+            ui.set_upload_files(0);
+            ui.set_scanning(false);
             ui.set_notice(Default::default());
             ui.set_indexing(false);
             ui.set_selected(Entry::default());
@@ -112,10 +131,42 @@ impl Display {
     }
 }
 
+fn initialize(
+    drive: &mut Option<drive::Drive>,
+    mut api: api::Client,
+    account: api::Account,
+    display: &Display,
+) -> Result<()> {
+    api.load_capabilities();
+    let server = api.address().to_owned();
+    let user = account.user_id.clone();
+    display.update(move |ui| {
+        ui.set_server(server.into());
+        ui.set_initial(
+            account
+                .username
+                .chars()
+                .take(1)
+                .collect::<String>()
+                .to_uppercase()
+                .into(),
+        );
+        ui.set_username(account.username.into());
+        ui.set_user_id(user.into());
+        ui.set_conversation(ModelRc::new(VecModel::default()));
+    });
+    let active = drive.insert(drive::Drive::new(api, account.user_id));
+    active.perform(Action::Files, String::new(), display)
+}
+
 // A single owner serializes refresh token rotation and file mutations. Only UI
 // updates cross back into the event loop; pickers, hashing and HTTP never do.
 fn worker(rx: mpsc::Receiver<Request>, display: Display) {
     let mut drive: Option<drive::Drive> = None;
+    #[cfg(windows)]
+    let mut drag = explorer::Drag::default();
+    #[cfg(windows)]
+    export::cleanup();
     loop {
         let request = match drive.as_ref().and_then(drive::Drive::copy_timeout) {
             Some(wait) => match rx.recv_timeout(wait) {
@@ -124,6 +175,13 @@ fn worker(rx: mpsc::Receiver<Request>, display: Display) {
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     let active = drive.as_mut().unwrap();
                     active.poll_copies(&display);
+                    if let Some(message) = active.api.storage_warning() {
+                        display.update(move |ui| {
+                            ui.set_remembered(false);
+                            ui.set_notice(message.into());
+                            ui.set_error(true);
+                        });
+                    }
                     if !active.api.signed_in() {
                         drive = None;
                         display.clear();
@@ -142,11 +200,29 @@ fn worker(rx: mpsc::Receiver<Request>, display: Display) {
         };
         let result = (|| -> Result<()> {
             match request {
+                Request::Restore(configured) => {
+                    if let Some((api, account)) = api::Client::restore(configured.as_deref())? {
+                        initialize(&mut drive, api, account, &display)?;
+                    }
+                    Ok(())
+                }
+                Request::Forget => {
+                    if let Some(active) = &mut drive {
+                        active.api.forget()?;
+                    } else {
+                        api::Client::forget_saved()?;
+                    }
+                    display.message("Saved sign-in removed from this device.");
+                    Ok(())
+                }
+                #[cfg(windows)]
+                Request::Explorer(command) => drag.handle(command, drive.as_mut(), &display),
                 Request::Connect {
                     server,
                     username,
                     password,
                     register,
+                    remember,
                 } => {
                     ensure!(
                         !username.trim().is_empty() && !password.is_empty(),
@@ -155,22 +231,8 @@ fn worker(rx: mpsc::Receiver<Request>, display: Display) {
                     let mut api = api::Client::new(server.trim())?;
                     let account = api.authenticate(username.trim(), &password, register)?;
                     drop(password);
-                    let username = account.username.clone();
-                    display.update(move |ui| {
-                        ui.set_server(server.trim().into());
-                        ui.set_initial(
-                            username
-                                .chars()
-                                .take(1)
-                                .collect::<String>()
-                                .to_uppercase()
-                                .into(),
-                        );
-                        ui.set_username(username.into());
-                        ui.set_conversation(ModelRc::new(VecModel::default()));
-                    });
-                    let active = drive.insert(drive::Drive::new(api, account.user_id));
-                    active.perform(Action::Files, String::new(), &display)
+                    api.remember(remember);
+                    initialize(&mut drive, api, account, &display)
                 }
                 Request::Perform(Action::Health, server) => {
                     api::Client::new(server.trim())?.health()?;
@@ -186,12 +248,32 @@ fn worker(rx: mpsc::Receiver<Request>, display: Display) {
                             let result = active.api.logout();
                             drive = None;
                             display.clear();
-                            result.map_err(|_| anyhow::anyhow!("Signed out locally. The server could not confirm revocation. Check your sessions after signing in again."))
+                            result
                         }
                         Request::Perform(action, value) => active.perform(action, value, &display),
                         Request::DropFiles(paths, parent) => {
-                            let (sources, rejected) = transfer::validate_drop(paths);
-                            active.review_uploads(&display, parent, sources, rejected)
+                            display.update(|ui| {
+                                ui.set_scanning(true);
+                                ui.set_panel(Panel::Transfer);
+                            });
+                            let result = transfer::validate_drop(paths, &display.paused)
+                                .and_then(|tree| active.review_uploads(&display, parent, tree));
+                            let canceled = display.paused.load(Ordering::Relaxed);
+                            let close = result.is_err() || canceled;
+                            display.update(move |ui| {
+                                ui.set_scanning(false);
+                                if close {
+                                    ui.set_panel(Panel::None);
+                                }
+                            });
+                            if canceled {
+                                if result.is_ok() {
+                                    active.perform(Action::Discard, String::new(), &display)?;
+                                }
+                                display.message("Upload review canceled.");
+                                return Ok(());
+                            }
+                            result
                         }
                         Request::PreviewFile(id, revision) => {
                             active.preview_file(&display, &id, revision)
@@ -206,7 +288,11 @@ fn worker(rx: mpsc::Receiver<Request>, display: Display) {
                         Request::CreateLink(days, password, capability) => {
                             active.create_link(&display, days, password, capability)
                         }
-                        Request::Connect { .. } => unreachable!(),
+                        Request::Connect { .. } | Request::Forget | Request::Restore(_) => {
+                            unreachable!()
+                        }
+                        #[cfg(windows)]
+                        Request::Explorer(_) => unreachable!(),
                     }
                 }
             }
@@ -216,8 +302,16 @@ fn worker(rx: mpsc::Receiver<Request>, display: Display) {
             drive = None;
             display.clear();
         }
+        let remembered = drive.as_ref().is_some_and(|d| d.api.remembered());
+        let warning = drive.as_mut().and_then(|d| d.api.storage_warning());
+        #[cfg(windows)]
+        let exporting = drag.running();
+        #[cfg(not(windows))]
+        let exporting = false;
         display.update(move |ui| {
-            ui.set_busy(false);
+            ui.set_remembered(remembered);
+            ui.set_exporting(exporting);
+            ui.set_busy(exporting);
             ui.set_tab(match ui.get_page() {
                 Page::Files => 0,
                 Page::Shared => 1,
@@ -231,6 +325,9 @@ fn worker(rx: mpsc::Receiver<Request>, display: Display) {
             } else if let Err(err) = result {
                 ui.set_error(true);
                 ui.set_notice(format!("{err:#}").into());
+            } else if let Some(message) = warning {
+                ui.set_error(true);
+                ui.set_notice(message.into());
             }
         });
     }
@@ -246,11 +343,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let mobile = cfg!(any(target_os = "android", target_os = "ios"));
     ui.set_mobile(mobile);
     let default = if mobile { "" } else { "http://127.0.0.1:3000" };
-    ui.set_server(
-        std::env::var("CLOUD_STORAGE_URL")
-            .unwrap_or_else(|_| default.into())
-            .into(),
-    );
+    let configured = std::env::var("CLOUD_STORAGE_URL").ok();
+    ui.set_server(configured.as_deref().unwrap_or(default).into());
     let (tx, rx) = mpsc::channel();
     let paused = Arc::new(AtomicBool::new(false));
     let display = Display {
@@ -258,6 +352,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
         paused: paused.clone(),
     };
     thread::spawn(move || worker(rx, display));
+    #[cfg(windows)]
+    explorer::bind(&window, tx.clone(), paused.clone());
 
     let weak = window.as_weak();
     let stop = paused.clone();
@@ -276,6 +372,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
             ui.set_notice("The connection worker stopped. Restart the app.".into());
         }
     };
+    send(Request::Restore(configured));
+    let forget = send.clone();
+    ui.on_forget(move || forget(Request::Forget));
     selection::bind(&window, send.clone());
     let dropped = send.clone();
     let weak = window.as_weak();
@@ -327,12 +426,13 @@ pub fn run() -> Result<(), slint::PlatformError> {
         create(Request::CreateLink(days, password.into(), capability))
     });
     let connect = send.clone();
-    ui.on_connect(move |server, name, password, register| {
+    ui.on_connect(move |server, name, password, register, remember| {
         connect(Request::Connect {
             server: server.into(),
             username: name.into(),
             password: password.into(),
             register,
+            remember,
         })
     });
     let perform = send.clone();

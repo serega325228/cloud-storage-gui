@@ -26,6 +26,7 @@ export component Account inherits ScrollView {
             alignment: start;
             OutlineButton { text: "Sign out"; height: 44px; icon: @image-url("icons/log-out.svg"); clicked => { Ui.act(Action.logout); } }
         }
+        if Ui.remembered : TextButton { text: "Forget saved account"; clicked => { Ui.forget(); } }
         VerticalLayout {
             padding-top: 12px; spacing: 8px;
             Label { text: "Active sessions"; font-weight: 650; font-size: 20px; }

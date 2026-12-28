@@ -198,6 +198,36 @@ impl Drive {
             self.picker = Picker::default();
             return Ok(());
         }
+        // The confirmation sheet can outlive a move from another device.
+        // Revalidate the entire displayed lineage, not just its leaf: a
+        // previously valid target might now be a descendant of a source.
+        let mut expected_parent = None;
+        for (id, _) in &self.picker.path.0 {
+            let node = self.api.details(id)?;
+            ensure!(
+                node.id == *id
+                    && node.kind == "folder"
+                    && node.owner_id == self.user
+                    && node.parent_id.as_deref() == expected_parent,
+                "The destination moved or is unavailable. Choose it again."
+            );
+            expected_parent = Some(id.as_str());
+        }
+        let visible = self.api.list(self.picker.parent.as_deref())?;
+        let owned: HashSet<_> = visible
+            .iter()
+            .filter(|node| {
+                node.complete && node.owner_id == self.user && node.parent_id == self.picker.parent
+            })
+            .map(|node| node.id.as_str())
+            .collect();
+        ensure!(
+            self.picker
+                .sources
+                .iter()
+                .all(|id| owned.contains(id.as_str())),
+            "Some items moved or are unavailable. Refresh and review the selection."
+        );
         display.update(|ui| ui.set_moving(true));
         let ids = std::mem::take(&mut self.picker.sources);
         let result = run_moves(ids, |id| {

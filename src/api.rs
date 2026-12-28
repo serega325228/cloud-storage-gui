@@ -11,6 +11,7 @@ use reqwest::{Method, header::CONTENT_TYPE};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+pub(crate) use scope::SearchRecovery;
 pub use transport::Client;
 
 #[derive(Clone, Deserialize)]
@@ -172,7 +173,14 @@ impl Client {
             .timeout(Duration::from_secs(270))
             .header(CONTENT_TYPE, "application/json")
             .body(chat_body(query, file, limit, history)?);
-        self.json(request).map_err(scope::research_error)
+        self.json(request).map_err(|error| {
+            scope::research_error(
+                error,
+                scope::Operation::Chat,
+                file.is_some(),
+                &self.capabilities,
+            )
+        })
     }
 }
 

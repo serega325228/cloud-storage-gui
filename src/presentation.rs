@@ -120,6 +120,20 @@ pub fn can_preview(node: &Node) -> bool {
     TEXT.iter().any(|ext| extension.eq_ignore_ascii_case(ext))
 }
 
+pub(crate) fn owner_label(node: &Node, user: &str) -> String {
+    if node.owner_id == user {
+        "Owner: you".into()
+    } else if let Some(name) = node
+        .owner_username
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+    {
+        format!("Owner: {name}")
+    } else {
+        "Owner unavailable".into()
+    }
+}
+
 pub fn entry(node: Node, user: &str) -> Entry {
     let folder = node.kind == "folder";
     let bytes = if folder {
@@ -164,18 +178,19 @@ pub fn entry(node: Node, user: &str) -> Entry {
     Entry {
         can_index: owned && can_index(&node),
         can_preview: can_preview(&node),
+        owner: owner_label(&node, user).into(),
+        missing_metadata: (folder && bytes.is_none())
+            || (!owned
+                && node
+                    .owner_username
+                    .as_deref()
+                    .is_none_or(|name| name.trim().is_empty())),
+        parent_id: node.parent_id.unwrap_or_default().into(),
+        byte_size: node.size.map(|n| n.to_string()).unwrap_or_default().into(),
         id: node.id.into(),
         name: node.name.into(),
         folder,
         owned,
-        owner: if owned {
-            "You".into()
-        } else {
-            node.owner_username
-                .as_deref()
-                .unwrap_or("Owner unavailable")
-                .into()
-        },
         complete: node.complete,
         kind: kind.into(),
         size: bytes.map_or_else(|| "—".into(), |n| size(n).into()),
@@ -307,13 +322,18 @@ mod tests {
         assert_eq!(folder.size, None);
         let shared = entry(folder.clone(), "reader");
         assert_eq!(shared.size, "0 B");
-        assert_eq!(shared.owner, "reader");
+        assert_eq!(shared.owner, "Owner: reader");
+        assert!(!shared.missing_metadata);
+        folder.owner_username = Some("  ".into());
+        assert!(entry(folder.clone(), "reader").missing_metadata);
+        folder.owner_username = None;
         assert!(!shared.owned);
 
         folder.folder_size_bytes = Some(3 << 40);
         let owned = entry(folder, "id");
         assert_eq!(owned.size, "3.0 TiB");
-        assert_eq!(owned.owner, "You");
+        assert_eq!(owned.owner, "Owner: you");
+        assert!(!owned.missing_metadata);
         assert!(owned.owned);
     }
 

@@ -155,6 +155,18 @@ impl Selection {
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn export_items(ui: &Ui<'_>, id: SharedString, revision: i32) -> Vec<Entry> {
+    let rows = ui.get_visible_entries();
+    if ui.invoke_marked(id.clone(), revision) {
+        rows.iter()
+            .filter(|row| ui.invoke_marked(row.id.clone(), revision))
+            .collect()
+    } else {
+        rows.iter().find(|row| row.id == id).into_iter().collect()
+    }
+}
+
 // Slint keeps user_data process-local. Never parse native MIME data or file paths.
 struct Drag {
     source: SharedString,

@@ -14,11 +14,29 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{Account, Device};
+use crate::vault::Vault;
+
+mod saved;
+use saved::Saved;
 
 pub struct Client {
     base: Url,
     http: HttpClient,
+    pub(super) capabilities: Capabilities,
     session: Option<Session>,
+    user_id: String,
+    vault: Option<Vault>,
+    storage_warning: Option<&'static str>,
+}
+
+#[derive(Default, Deserialize)]
+pub(super) struct Capabilities {
+    pub(super) search_v2: Option<bool>,
+    pub(super) chat_v2: Option<bool>,
+    pub(super) ai_enabled: Option<bool>,
+    // List and detail payloads remain authoritative even when metadata is advertised.
+    #[serde(rename = "node_metadata")]
+    _node_metadata: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -65,11 +83,19 @@ fn server_url(address: &str) -> Result<Url> {
     let url = Url::parse(address).context(invalid)?;
     ensure!(url.port() != Some(0), "Enter a port between 1 and 65535");
     ensure!(
+        url.port() != Some(3001),
+        "Use the private API address, not the public downloads port."
+    );
+    ensure!(
         url.username().is_empty()
             && url.password().is_none()
             && url.query().is_none()
             && url.fragment().is_none(),
         "Remove credentials, query parameters and fragments from the server address"
+    );
+    ensure!(
+        !url.path().trim_end_matches('/').ends_with("/v2"),
+        "Enter the private API base address without the final /v2. Keep any server path prefix."
     );
     let host = url.host_str().context(invalid)?;
     if url.scheme() == "http" && host != "localhost" {
@@ -114,14 +140,14 @@ fn transmit(request: RequestBuilder) -> Result<Response> {
 }
 
 #[derive(Debug)]
-struct HttpFailure {
-    status: StatusCode,
-    message: String,
-    code: Option<String>,
+pub(super) struct HttpFailure {
+    pub(super) status: StatusCode,
+    pub(super) message: String,
+    pub(super) code: Option<String>,
 }
 
 impl HttpFailure {
-    fn read(status: StatusCode, body: impl Read) -> Self {
+    pub(super) fn read(status: StatusCode, body: impl Read) -> Self {
         #[derive(Default, Deserialize)]
         struct Failure {
             error: Option<String>,
@@ -198,7 +224,11 @@ impl Client {
         Ok(Self {
             base,
             http: builder.build()?,
+            capabilities: Capabilities::default(),
             session: None,
+            user_id: String::new(),
+            vault: None,
+            storage_warning: None,
         })
     }
 
@@ -209,6 +239,26 @@ impl Client {
             .pop_if_empty()
             .extend(path);
         self.http.request(method, url)
+    }
+
+    // Probe once with the just-issued access token. A proxy blocking this optional
+    // endpoint (even with a 401) must not spend a refresh token or end the session.
+    pub(crate) fn load_capabilities(&mut self) {
+        self.capabilities = self
+            .session
+            .as_ref()
+            .and_then(|session| {
+                let request = self
+                    .request(Method::GET, &["capabilities"])
+                    .timeout(Duration::from_secs(5))
+                    .bearer_auth(&session.access_token);
+                let response = transmit(request).ok()?;
+                if !response.status().is_success() {
+                    return None;
+                }
+                serde_json::from_reader(BufReader::new(response.take(4096))).ok()
+            })
+            .unwrap_or_default();
     }
 
     pub fn health(&mut self) -> Result<()> {
@@ -223,9 +273,25 @@ impl Client {
     fn grant(&self, action: &str, body: &impl Serialize) -> Result<Grant> {
         // Omitting X-Refresh-Mode selects the native token-in-body transport.
         let request = self.request(Method::POST, &["auth", action]).json(body);
-        let grant: Grant = decode(checked(transmit(request)?)?)?;
+        let response = checked(transmit(request)?).map_err(|mut error| {
+            if let Some(failure) = error.downcast_mut::<HttpFailure>() {
+                failure.message = match failure.status {
+                    StatusCode::UNAUTHORIZED => "Sign-in failed. Check your username and password.".into(),
+                    StatusCode::CONFLICT if action == "register" => "That username is already taken.".into(),
+                    StatusCode::TOO_MANY_REQUESTS => "Too many sign-in attempts. Try again later.".into(),
+                    _ => format!("POST /auth/{action} · HTTP {}. Check the private API address and account details.", failure.status.as_u16()),
+                };
+            }
+            error
+        })?;
+        let grant: Grant = decode(response)?;
         ensure!(
-            !grant.session.access_token.is_empty() && !grant.session.refresh_token.is_empty(),
+            !grant.session.access_token.is_empty()
+                && !grant.session.refresh_token.is_empty()
+                && !grant.session.session_id.is_empty()
+                && !grant.account.user_id.is_empty()
+                && !grant.account.username.trim().is_empty()
+                && grant.session.expires_in > 0,
             "Incomplete sign-in response"
         );
         Ok(grant)
@@ -244,27 +310,20 @@ impl Client {
         }
         let action = auth_action(password, register)?;
         let grant = self.grant(action, &Credentials { username, password })?;
+        self.user_id.clone_from(&grant.account.user_id);
         self.session = Some(grant.session);
         Ok(grant.account)
     }
 
     fn refresh(&mut self) -> Result<&Session> {
-        #[derive(Serialize)]
-        struct Refresh<'a> {
-            refresh_token: &'a str,
-        }
-        // Rotation spends the token. Even a dropped response may mean it was
-        // consumed; replaying it would revoke the entire device session.
-        let previous = self.session.take().context("Sign in to continue")?;
-        let body = Refresh {
-            refresh_token: &previous.refresh_token,
-        };
-        let next = self.grant("refresh", &body)?.session;
-        ensure!(
-            next.session_id == previous.session_id && next.refresh_token != previous.refresh_token,
-            "The session could not be renewed. Sign in again"
-        );
-        Ok(self.session.insert(next))
+        let session = self.session.take().context("Sign in to continue")?;
+        self.rotate(Saved {
+            base: self.base.to_string(),
+            user_id: self.user_id.clone(),
+            session_id: session.session_id,
+            refresh_token: session.refresh_token,
+        })?;
+        self.session.as_ref().context("Sign in to continue")
     }
 
     pub(super) fn send(&mut self, request: RequestBuilder) -> Result<Response> {
@@ -282,6 +341,7 @@ impl Client {
         let response = transmit(request.bearer_auth(&session.access_token))?;
         if response.status() == StatusCode::UNAUTHORIZED {
             self.session = None;
+            self.forget()?;
         }
         checked(response)
     }
@@ -291,9 +351,12 @@ impl Client {
     }
 
     pub fn logout(&mut self) -> Result<()> {
+        // Disarm persistence before send: logout itself can trigger renewal.
+        let local = self.forget();
         let result = self.send(self.request(Method::POST, &["auth", "logout"]));
         self.session = None;
-        result.map(|_| ())
+        local?;
+        result.map(|_| ()).map_err(|_| anyhow!("Signed out locally. The server could not confirm revocation. Check your sessions after signing in again."))
     }
 
     pub fn sessions(&mut self) -> Result<Vec<Device>> {
@@ -304,6 +367,7 @@ impl Client {
         self.send(self.request(Method::DELETE, &["auth", "sessions", id]))?;
         if self.session.as_ref().is_some_and(|s| s.session_id == id) {
             self.session = None;
+            self.forget()?;
         }
         Ok(())
     }
@@ -354,6 +418,7 @@ mod tests {
             "http://[::1]",
             "http://[fd00::7]:3000",
             "https://example.org/storage/",
+            "https://example.org/v2/storage/",
         ] {
             assert!(server_url(url).is_ok(), "{url}");
         }
@@ -361,6 +426,7 @@ mod tests {
             "localhost:3000",
             "file:///tmp/storage",
             "http://localhost.example.org",
+            "http://127.0.0.1:3001",
             "http://192.168.1.1.example.org",
             "http://172.32.0.1",
             "http://[::ffff:8.8.8.8]",
@@ -368,6 +434,8 @@ mod tests {
             "http://example.org@127.0.0.1",
             "https://example.org?token=example",
             "https://example.org#fragment",
+            "https://example.org/v2",
+            "https://example.org/storage/v2/",
             "https:///example.org",
             "https://example.org:0",
             "https:example.org/path://other",

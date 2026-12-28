@@ -17,9 +17,11 @@ component FileActions inherits VerticalLayout {
             Description { text: (Ui.selected.folder ? "Folder · " : "") + Ui.selected.size + "  ·  " + Ui.selected.timestamp; font-size: 13px; }
         }
     }
-    if !Ui.selected.owned : Description {
-        text: "Read only. " + (Ui.selected.owner == "Owner unavailable" ? "" : "Owner: ") + Ui.selected.owner;
-        font-size: 13px; wrap: char-wrap;
+    Description { text: Ui.selected.owner; font-size: 14px; wrap: char-wrap; }
+    if !Ui.selected.owned : Description { text: "Read only"; font-size: 13px; }
+    if Ui.selected.missing-metadata : VerticalLayout {
+        Description { text: "Some details are missing. Check the private API address and refresh."; }
+        TextButton { text: "Refresh"; enabled: !Ui.busy; clicked => { Ui.perform(Action.details, Ui.selected.id); } }
     }
     if !Ui.selected.complete : Description { text: Ui.selected.offset + " uploaded. Select the original file to continue."; }
     if Ui.selected.method != "" && Ui.selected.complete : Description {
@@ -164,9 +166,10 @@ component Upload inherits VerticalLayout {
     spacing: 14px;
     private property <bool> index;
     Description {
-        text: Ui.upload-items.length + (Ui.upload-items.length == 1 ? " file to " : " files to ") + Ui.upload-destination;
+        text: "To: " + Ui.upload-destination;
         color: Style.ink; font-size: 18px; font-weight: 600; wrap: char-wrap;
     }
+    Description { text: Ui.upload-summary; color: Style.ink; wrap: word-wrap; }
     for item in Ui.upload-items : Description { text: item; wrap: char-wrap; }
     if Ui.upload-rejected.length > 0 : Label { text: "Not included"; font-weight: 600; color: MaterialPalette.error; }
     for reason in Ui.upload-rejected : Description { text: reason; wrap: char-wrap; }
@@ -184,9 +187,9 @@ component Upload inherits VerticalLayout {
             vertical-alignment: center; horizontal-stretch: 1;
         }
     }
-    if Ui.upload-eligible == 0 && Ui.upload-items.length > 0 : Description { text: "Indexing is unavailable for these files or server."; font-size: 14px; }
+    if Ui.upload-eligible == 0 && Ui.upload-files > 0 : Description { text: "Indexing is unavailable for these files or server."; font-size: 14px; }
     if Ui.upload-items.length > 0 : FilledButton {
-        height: 46px; text: Ui.upload-items.length == 1 ? "Upload file" : "Upload files"; icon: @image-url("icons/upload.svg");
+        height: 46px; text: "Upload"; icon: @image-url("icons/upload.svg");
         clicked => { Ui.act(root.index ? Action.upload-indexed : Action.upload); }
     }
     TextButton { text: "Cancel"; clicked => { Ui.dismiss(); } }
@@ -194,6 +197,7 @@ component Upload inherits VerticalLayout {
 
 component TransferPanel inherits VerticalLayout {
     spacing: 16px;
+    if Ui.upload-progress != "" : Description { text: Ui.upload-progress; }
     Description { text: Ui.transfer-title; color: Style.ink; wrap: char-wrap; }
     LinearProgressIndicator { progress: Ui.progress; }
     Small { text: Ui.progress-label; }
@@ -216,9 +220,26 @@ component Confirmation inherits VerticalLayout {
     }
 }
 
+component ExportConfirmation inherits VerticalLayout {
+    spacing: 12px;
+    Description { text: "Keep the originals unless you verified every copy in Explorer. Removal permanently deletes the cloud items."; }
+    Description { text: "To remove them, select the destination folder when prompted. The app will compare every copy first."; }
+    HorizontalLayout {
+        verified := CheckBox { width: 48px; height: 48px; accessible-label: "I verified all local copies"; }
+        Description { text: "I opened the local copies and verified that nothing was skipped."; horizontal-stretch: 1; }
+    }
+    FilledButton { text: "Keep cloud files"; clicked => { Ui.export-decision(false); } }
+    TextButton {
+        text: "Remove cloud original";
+        enabled: verified.check-state == CheckState.checked && !Ui.busy;
+        clicked => { Ui.export-decision(true); }
+    }
+}
+
 export component Panels inherits Rectangle {
     background: #10254a66;
     private property <string> title: Ui.panel == Panel.info ? "Details and actions" :
+        Ui.panel == Panel.exported ? "Check local copies" :
         Ui.panel == Panel.folder ? "New folder" : Ui.panel == Panel.rename ? "Rename" :
         Ui.panel == Panel.preview ? "Preview" : Ui.panel == Panel.scope ? "Choose locations" :
         Ui.panel == Panel.copies ? "Copies" : Ui.panel == Panel.move ? (Ui.copying ? "Make a copy" : "Move to") :
@@ -279,6 +300,7 @@ export component Panels inherits Rectangle {
                     width: view.visible-width; spacing: 14px; padding-top: 4px; padding-bottom: 4px;
                     if Ui.notice != "" : Notice { }
                     if Ui.panel == Panel.info : FileActions { }
+                    if Ui.panel == Panel.exported : ExportConfirmation { }
                     if Ui.panel == Panel.preview : TextPreview { }
                     if Ui.panel == Panel.scope : ScopePicker { }
                     if Ui.panel == Panel.copies : CopyJobs { }
@@ -288,7 +310,12 @@ export component Panels inherits Rectangle {
                     if Ui.panel == Panel.share : Sharing { }
                     if Ui.panel == Panel.pick || Ui.panel == Panel.save : FilePicker { }
                     if Ui.panel == Panel.upload : Upload { }
-                    if Ui.panel == Panel.transfer : TransferPanel { }
+                    if Ui.panel == Panel.transfer && Ui.scanning : VerticalLayout {
+                        spacing: 16px;
+                        Description { text: "Checking dropped items…"; color: Style.ink; }
+                        TextButton { text: "Cancel"; clicked => { Ui.pause(); } }
+                    }
+                    if Ui.panel == Panel.transfer && !Ui.scanning : TransferPanel { }
                     if Ui.panel == Panel.remove || Ui.panel == Panel.revoke : Confirmation { }
                 }
             }
