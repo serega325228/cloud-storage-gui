@@ -29,6 +29,8 @@ mod data;
 mod image;
 mod stream;
 
+pub(crate) use data::read_file_paths;
+
 struct Apartment;
 impl Drop for Apartment {
     fn drop(&mut self) {
@@ -41,6 +43,10 @@ impl Drop for Apartment {
 thread_local! {
     static STA: Result<Apartment> = unsafe { OleInitialize(None) }.map(|_| Apartment);
     static ACTIVE: RefCell<Weak<Transfer>> = const { RefCell::new(Weak::new()) };
+}
+
+pub(crate) fn initialize() -> Result<()> {
+    STA.with(|sta| sta.as_ref().map(|_| ()).map_err(Clone::clone))
 }
 
 // After the drop, a target can be waiting for user input without any download
@@ -78,7 +84,7 @@ pub(crate) fn start(
     if !folders {
         crate::export::validate_names(transfer.items.iter().map(|(name, _)| name.as_str()))?;
     }
-    STA.with(|sta| sta.as_ref().map(|_| ()).map_err(Clone::clone))?;
+    initialize()?;
     let object: IDataObject = Data {
         transfer: transfer.clone(),
         formats: data::Formats::new()?,
@@ -120,11 +126,15 @@ impl IDropSource_Impl for Source_Impl {
         }
     }
 
-    fn GiveFeedback(&self, _: DROPEFFECT) -> HRESULT {
-        if let Some(preview) = &self.preview {
-            preview.follow();
-        }
-        DRAGDROP_S_USEDEFAULTCURSORS
+    fn GiveFeedback(&self, effect: DROPEFFECT) -> HRESULT {
+        let Some(preview) = &self.preview else {
+            return DRAGDROP_S_USEDEFAULTCURSORS;
+        };
+        // OLE's default copy cursor includes a dotted drag ghost. The layered
+        // preview already supplies the image; set just the pointer feedback.
+        preview.follow();
+        preview.set_cursor(effect.0 & DROPEFFECT_COPY.0 != 0);
+        S_OK
     }
 }
 

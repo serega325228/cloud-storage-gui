@@ -1,6 +1,5 @@
 //! OLE targets need not implement IDropTargetHelper. Keep our own drag
-//! image above the target, without taking focus, capturing input or replacing
-//! the system copy / unavailable cursors. Only the position changes on motion.
+//! image above the target, without taking focus or capturing input.
 use super::*;
 use slint::{Color, Image};
 use windows::Win32::{Graphics::Gdi::*, UI::WindowsAndMessaging::*};
@@ -9,6 +8,8 @@ use windows_core::w;
 pub(super) struct Preview {
     window: HWND,
     offset: i32,
+    arrow: HCURSOR,
+    unavailable: HCURSOR,
 }
 
 impl Preview {
@@ -31,6 +32,8 @@ impl Preview {
             ..Default::default()
         };
         unsafe {
+            let arrow = LoadCursorW(None, IDC_ARROW)?;
+            let unavailable = LoadCursorW(None, IDC_NO)?;
             let window = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 w!("STATIC"),
@@ -48,6 +51,8 @@ impl Preview {
             let preview = Self {
                 window,
                 offset: side / 2,
+                arrow,
+                unavailable,
             };
             let mut bits = std::ptr::null_mut();
             let bitmap = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
@@ -118,6 +123,16 @@ impl Preview {
                     SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 );
             }
+        }
+    }
+
+    pub(super) fn set_cursor(&self, copy_allowed: bool) {
+        unsafe {
+            SetCursor(Some(if copy_allowed {
+                self.arrow
+            } else {
+                self.unavailable
+            }));
         }
     }
 

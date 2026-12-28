@@ -1,4 +1,10 @@
-use std::{mem::ManuallyDrop, os::windows::ffi::OsStrExt, path::PathBuf, ptr};
+use std::{
+    ffi::OsString,
+    mem::ManuallyDrop,
+    os::windows::ffi::{OsStrExt, OsStringExt},
+    path::PathBuf,
+    ptr,
+};
 
 use windows::Win32::{
     System::{DataExchange::RegisterClipboardFormatW, Memory::*},
@@ -317,30 +323,68 @@ fn drop_files(paths: &[PathBuf]) -> Result<STGMEDIUM> {
     })
 }
 
+struct Medium(STGMEDIUM);
+
+impl Drop for Medium {
+    fn drop(&mut self) {
+        unsafe { ReleaseStgMedium(&mut self.0) }
+    }
+}
+
+pub(crate) fn read_file_paths(object: &IDataObject) -> Option<Vec<PathBuf>> {
+    let format = FORMATETC {
+        cfFormat: CF_HDROP.0,
+        dwAspect: DVASPECT_CONTENT.0,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL.0 as u32,
+        ..Default::default()
+    };
+    let medium = Medium(unsafe { object.GetData(&format) }.ok()?);
+    medium.file_paths()
+}
+
+impl Medium {
+    fn file_paths(&self) -> Option<Vec<PathBuf>> {
+        if self.0.tymed != TYMED_HGLOBAL.0 as u32 {
+            return None;
+        }
+        let drop = HDROP(unsafe { self.0.u.hGlobal }.0);
+        let count = unsafe { DragQueryFileW(drop, u32::MAX, None) };
+        if count == 0 {
+            return None;
+        }
+        let mut buffer = Vec::new();
+        (0..count)
+            .map(|index| {
+                let length = unsafe { DragQueryFileW(drop, index, None) };
+                if length == 0 {
+                    return None;
+                }
+                buffer.resize(length as usize + 1, 0);
+                let read = unsafe { DragQueryFileW(drop, index, Some(&mut buffer)) };
+                (read == length).then(|| OsString::from_wide(&buffer[..length as usize]).into())
+            })
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn shell_can_parse_multiple_unicode_hdrop_roots() {
+    fn shell_hdrop_round_trips_multiple_unicode_and_long_paths() {
         let paths = [
             PathBuf::from(r"C:\export\春"),
             PathBuf::from(r"C:\export\Résumé.txt"),
+            PathBuf::from(format!(
+                r"\\?\C:\export\{}\{}\長.txt",
+                "a".repeat(150),
+                "b".repeat(150)
+            )),
         ];
-        let mut medium = drop_files(&paths).unwrap();
-        unsafe {
-            let handle = HDROP(medium.u.hGlobal.0);
-            assert_eq!(DragQueryFileW(handle, u32::MAX, None), 2);
-            let mut buf = [0u16; 260];
-            for (i, path) in paths.iter().enumerate() {
-                let n = DragQueryFileW(handle, i as u32, Some(&mut buf));
-                assert_eq!(
-                    String::from_utf16(&buf[..n as usize]).unwrap(),
-                    path.to_str().unwrap()
-                );
-            }
-            ReleaseStgMedium(&mut medium);
-        }
+        let medium = Medium(drop_files(&paths).unwrap());
+        assert_eq!(medium.file_paths().unwrap(), paths);
     }
 
     #[test]

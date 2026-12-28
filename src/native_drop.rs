@@ -1,5 +1,5 @@
-//! Winit 0.30 delivers one event per path, without cursor coordinates. Feed
-//! Slint's normal DropArea hit testing, just as the Qt backend does directly.
+//! Route native local-file drops through Slint's existing DropArea hit testing.
+#[cfg(target_os = "linux")]
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use i_slint_core::{
@@ -7,10 +7,17 @@ use i_slint_core::{
     items::{AllowedDragActions, DragAction, DropEvent},
     window::WindowInner,
 };
+#[cfg(target_os = "linux")]
 use slint::{
-    ComponentHandle, DataTransfer, LogicalPosition, Timer, TimerMode, Window,
+    ComponentHandle, Timer, TimerMode,
     winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent},
 };
+use slint::{DataTransfer, LogicalPosition, Window};
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub(crate) use windows::{bind, configure};
 
 #[cfg(target_os = "linux")]
 pub fn configure() -> Result<(), slint::PlatformError> {
@@ -91,22 +98,12 @@ fn cursor(window: &Window) -> Option<LogicalPosition> {
     })
 }
 
-#[cfg(target_os = "windows")]
-fn cursor(window: &Window) -> Option<LogicalPosition> {
-    use windows_sys::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
-    let mut p = POINT::default();
-    // SAFETY: p is writable for the duration of this synchronous call.
-    if unsafe { GetCursorPos(&mut p) } == 0 {
-        return None;
-    }
-    let origin = window.with_winit_window(|w| w.inner_position().ok())??;
-    Some(
-        slint::PhysicalPosition::new(p.x - origin.x, p.y - origin.y)
-            .to_logical(window.scale_factor()),
-    )
-}
-
-fn dispatch(window: &Window, position: LogicalPosition, data: DataTransfer, commit: bool) {
+fn dispatch(
+    window: &Window,
+    position: LogicalPosition,
+    data: DataTransfer,
+    commit: bool,
+) -> Option<DragAction> {
     let mut event = DropEvent::default();
     event.data = data;
     event.position = position;
@@ -120,10 +117,16 @@ fn dispatch(window: &Window, position: LogicalPosition, data: DataTransfer, comm
         BackendDragEvent::Drop { event, allowed }
     } else {
         BackendDragEvent::Move { event, allowed }
-    });
+    })
 }
 
-pub fn bind(app: &crate::App) {
+fn leave(window: &Window) {
+    WindowInner::from_pub(window).process_drag_event(BackendDragEvent::Leave);
+}
+
+// Winit 0.30 delivers one event per path without cursor coordinates.
+#[cfg(target_os = "linux")]
+pub(crate) fn bind(app: &crate::App) {
     let hover = Timer::default();
     let files = Rc::new(RefCell::new(Vec::new()));
     let weak = app.as_weak();
@@ -143,7 +146,7 @@ pub fn bind(app: &crate::App) {
             }
             WindowEvent::HoveredFileCancelled => {
                 hover.stop();
-                WindowInner::from_pub(window).process_drag_event(BackendDragEvent::Leave);
+                leave(window);
             }
             WindowEvent::DroppedFile(path) => {
                 hover.stop();
@@ -156,7 +159,6 @@ pub fn bind(app: &crate::App) {
                     Timer::single_shot(Duration::ZERO, move || {
                         let paths = std::mem::take(&mut *files.borrow_mut());
                         let Some(app) = weak.upgrade() else { return };
-                        #[cfg(target_os = "linux")]
                         let Some(paths) =
                             original_paths(app.window()).filter(|v| v.len() == paths.len())
                         else {
@@ -166,8 +168,7 @@ pub fn bind(app: &crate::App) {
                                 "Could not verify the dropped file paths. Use Upload instead."
                                     .into(),
                             );
-                            WindowInner::from_pub(app.window())
-                                .process_drag_event(BackendDragEvent::Leave);
+                            leave(app.window());
                             return;
                         };
                         if let Some(p) = position {
@@ -182,8 +183,7 @@ pub fn bind(app: &crate::App) {
                                     .into(),
                             );
                         }
-                        WindowInner::from_pub(app.window())
-                            .process_drag_event(BackendDragEvent::Leave);
+                        leave(app.window());
                     });
                 }
             }

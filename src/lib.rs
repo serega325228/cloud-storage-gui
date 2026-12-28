@@ -368,11 +368,13 @@ fn worker(rx: mpsc::Receiver<Request>, display: Display) {
 }
 
 pub fn run() -> Result<(), slint::PlatformError> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     native_drop::configure()?;
     let window = App::new()?;
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[cfg(target_os = "linux")]
     native_drop::bind(&window);
+    #[cfg(windows)]
+    let _drop_target = native_drop::bind(&window);
     let ui = window.global::<Ui>();
     let mobile = cfg!(any(target_os = "android", target_os = "ios"));
     ui.set_mobile(mobile);
