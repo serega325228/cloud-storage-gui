@@ -19,6 +19,11 @@ use crate::vault::Vault;
 mod saved;
 use saved::{Persistence, Saved};
 
+pub(crate) enum LogoutScope {
+    CurrentDevice,
+    AllDevices,
+}
+
 pub struct Client {
     base: Url,
     http: HttpClient,
@@ -350,10 +355,24 @@ impl Client {
         decode(self.send(request)?)
     }
 
-    pub fn logout(&mut self) -> Result<()> {
+    pub(crate) fn logout(&mut self, scope: LogoutScope) -> Result<()> {
         // Disarm persistence before send: logout itself can trigger renewal.
         let local = self.forget();
-        let request = self.request(Method::POST, &["auth", "logout"]);
+        self.finish_logout(scope, local)
+    }
+
+    fn finish_logout(&mut self, scope: LogoutScope, local: Result<()>) -> Result<()> {
+        let (action, unconfirmed) = match scope {
+            LogoutScope::CurrentDevice => (
+                "logout",
+                "Signed out locally. The server could not confirm revocation. Check your sessions after signing in again.",
+            ),
+            LogoutScope::AllDevices => (
+                "logout-all",
+                "Signed out locally, but other devices may still be signed in. Sign in again and check Active sessions.",
+            ),
+        };
+        let request = self.request(Method::POST, &["auth", action]);
         let result = if local.is_err() {
             // The store might still contain this token. Revoke using only
             // the access token; never rotate or save during a failed logout.
@@ -365,8 +384,19 @@ impl Client {
             self.send(request)
         };
         self.session = None;
-        local?;
-        result.map(|_| ()).map_err(|_| anyhow!("Signed out locally. The server could not confirm revocation. Check your sessions after signing in again."))
+        if result.is_ok_and(|response| {
+            matches!(scope, LogoutScope::CurrentDevice)
+                || response.status() == StatusCode::NO_CONTENT
+        }) {
+            return local;
+        }
+        match local {
+            Ok(()) => Err(anyhow!(unconfirmed)),
+            Err(error) if matches!(scope, LogoutScope::AllDevices) => {
+                Err(anyhow!("{error} {unconfirmed}"))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub fn sessions(&mut self) -> Result<Vec<Device>> {
@@ -386,6 +416,248 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        io::{BufRead, Write},
+        net::TcpListener,
+        sync::mpsc,
+        thread,
+    };
+
+    const NO_CONTENT: Option<(&str, &str)> = Some(("204 No Content", ""));
+    const UNAUTHORIZED: Option<(&str, &str)> = Some(("401 Unauthorized", ""));
+    const RENEWAL: Option<(&str, &str)> = Some((
+        "200 OK",
+        r#"{"user_id":"account","username":"name","session_id":"device","access_token":"renewed-access","refresh_token":"renewed-refresh","expires_in":600}"#,
+    ));
+
+    struct WireRequest {
+        headers: String,
+        body: Vec<u8>,
+    }
+
+    impl WireRequest {
+        fn header(&self, name: &str) -> Option<&str> {
+            self.headers.lines().skip(1).find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                key.eq_ignore_ascii_case(name).then(|| value.trim())
+            })
+        }
+
+        fn assert_logout(&self, action: &str, bearer: &str) {
+            assert_eq!(
+                self.headers.lines().next().unwrap(),
+                format!("POST /private/auth/{action} HTTP/1.1")
+            );
+            assert_eq!(
+                self.header("authorization"),
+                Some(format!("Bearer {bearer}").as_str())
+            );
+            assert_eq!(self.header("content-type"), None);
+            assert_eq!(self.header("transfer-encoding"), None);
+            assert_eq!(self.header("cookie"), None);
+            assert!(self.body.is_empty());
+        }
+
+        fn assert_refresh(&self) {
+            assert_eq!(
+                self.headers.lines().next(),
+                Some("POST /private/auth/refresh HTTP/1.1")
+            );
+            assert_eq!(self.header("authorization"), None);
+            assert_eq!(self.header("cookie"), None);
+            assert_eq!(self.body, br#"{"refresh_token":"initial-refresh"}"#);
+        }
+    }
+
+    fn with_server<T, const N: usize>(
+        replies: [Option<(&'static str, &'static str)>; N],
+        exercise: impl FnOnce(Client) -> T,
+    ) -> (T, Vec<WireRequest>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (done, stop) = mpsc::channel::<()>();
+        let server = thread::spawn(move || {
+            let mut requests = Vec::new();
+            loop {
+                let socket = match listener.accept() {
+                    Ok((socket, _)) => socket,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        if stop.recv_timeout(Duration::from_millis(1))
+                            == Err(mpsc::RecvTimeoutError::Timeout)
+                        {
+                            continue;
+                        }
+                        return requests;
+                    }
+                    Err(error) => panic!("Test server could not accept: {error}"),
+                };
+                socket.set_nonblocking(false).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut socket = BufReader::new(socket);
+                let mut request = WireRequest {
+                    headers: String::new(),
+                    body: Vec::new(),
+                };
+                loop {
+                    let before = request.headers.len();
+                    assert_ne!(socket.read_line(&mut request.headers).unwrap(), 0);
+                    if &request.headers[before..] == "\r\n" {
+                        break;
+                    }
+                }
+                let length = request
+                    .header("content-length")
+                    .map_or(0, |length| length.parse().unwrap());
+                request.body.resize(length, 0);
+                socket.read_exact(&mut request.body).unwrap();
+                let reply = replies
+                    .get(requests.len())
+                    .copied()
+                    .unwrap_or(Some(("500 Unexpected Request", "")));
+                requests.push(request);
+                match reply {
+                    NO_CONTENT => socket
+                        .get_mut()
+                        .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                        .unwrap(),
+                    Some((status, body)) => write!(
+                        socket.get_mut(),
+                        "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap(),
+                    None => {}
+                }
+            }
+        });
+        let mut client = Client::new(&format!("http://{address}/private/")).unwrap();
+        client.user_id = "account".into();
+        client.session = Some(Session {
+            session_id: "device".into(),
+            access_token: "initial-access".into(),
+            refresh_token: "initial-refresh".into(),
+            expires_in: 600,
+            issued: Instant::now(),
+        });
+        let result = exercise(client);
+        drop(done);
+        (result, server.join().unwrap())
+    }
+
+    #[test]
+    fn logout_all_posts_one_authenticated_bodyless_request() {
+        let (result, requests) = with_server([NO_CONTENT], |mut client| {
+            let result = client.logout(LogoutScope::AllDevices);
+            assert!(!client.signed_in());
+            result
+        });
+        result.unwrap();
+        assert_eq!(requests.len(), 1);
+        requests[0].assert_logout("logout-all", "initial-access");
+    }
+
+    #[test]
+    fn current_device_logout_keeps_its_endpoint_and_success_handling() {
+        let (result, requests) = with_server([Some(("200 OK", ""))], |mut client| {
+            let result = client.logout(LogoutScope::CurrentDevice);
+            assert!(!client.signed_in());
+            result
+        });
+        result.unwrap();
+        assert_eq!(requests.len(), 1);
+        requests[0].assert_logout("logout", "initial-access");
+    }
+
+    #[test]
+    fn expired_logout_all_renews_only_in_memory() {
+        let (result, requests) = with_server([RENEWAL, NO_CONTENT], |mut client| {
+            client.session.as_mut().unwrap().expires_in = 0;
+            let result = client.logout(LogoutScope::AllDevices);
+            assert!(!client.signed_in());
+            assert!(!client.remembered());
+            result
+        });
+        result.unwrap();
+        assert_eq!(requests.len(), 2);
+        requests[0].assert_refresh();
+        requests[1].assert_logout("logout-all", "renewed-access");
+    }
+
+    #[test]
+    fn unconfirmed_logout_all_signs_out_locally_without_falling_back() {
+        for reply in [
+            None,
+            Some(("200 OK", "")),
+            Some(("404 Not Found", "")),
+            Some(("405 Method Not Allowed", "")),
+            Some(("501 Not Implemented", "")),
+        ] {
+            let (result, requests) = with_server([reply], |mut client| {
+                let result = client.logout(LogoutScope::AllDevices);
+                assert!(!client.signed_in());
+                result
+            });
+            let message = result.unwrap_err().to_string();
+            assert!(message.contains("Signed out locally"));
+            assert!(message.contains("other devices may still be signed in"));
+            assert!(message.contains("Sign in again and check Active sessions"));
+            assert_eq!(requests.len(), 1);
+            requests[0].assert_logout("logout-all", "initial-access");
+        }
+    }
+
+    #[test]
+    fn logout_all_with_locked_storage_never_spends_refresh_token() {
+        for reply in [NO_CONTENT, UNAUTHORIZED] {
+            let (result, requests) = with_server([reply], |mut client| {
+                client.session.as_mut().unwrap().expires_in = 0;
+                let result = client.finish_logout(
+                    LogoutScope::AllDevices,
+                    Err(anyhow!("Secure storage is locked")),
+                );
+                assert!(!client.signed_in());
+                result
+            });
+            let message = result.unwrap_err().to_string();
+            assert!(message.contains("Secure storage is locked"));
+            assert_eq!(
+                message.contains("other devices may still be signed in"),
+                reply == UNAUTHORIZED
+            );
+            assert_eq!(requests.len(), 1);
+            requests[0].assert_logout("logout-all", "initial-access");
+        }
+    }
+
+    #[test]
+    fn revoked_device_loses_session_during_copy_poll_or_restore_renewal() {
+        let (_, requests) =
+            with_server([UNAUTHORIZED, UNAUTHORIZED, UNAUTHORIZED], |mut client| {
+                assert!(client.copies(0).is_err());
+                assert!(!client.signed_in());
+
+                // Restore calls the same rotation after reading the saved slot.
+                let saved = Saved {
+                    base: client.base.to_string(),
+                    user_id: "account".into(),
+                    session_id: "device".into(),
+                    refresh_token: "initial-refresh".into(),
+                };
+                assert!(client.rotate(saved).is_err());
+                assert!(!client.signed_in());
+            });
+        assert_eq!(requests.len(), 3);
+        assert!(requests[0].headers.starts_with("GET /private/copies?"));
+        assert_eq!(
+            requests[0].header("authorization"),
+            Some("Bearer initial-access")
+        );
+        requests[1].assert_refresh();
+        requests[2].assert_refresh();
+    }
 
     #[test]
     fn only_registration_limits_password_graphemes() {

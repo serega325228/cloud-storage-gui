@@ -123,6 +123,7 @@ impl Client {
             Persistence::Remember(vault) | Persistence::ForgetPending(vault) => {
                 if vault.clear().is_err() {
                     self.persistence = Persistence::ForgetPending(vault);
+                    self.storage_warning = Some(NOT_CLEARED);
                     return Err(anyhow!(NOT_CLEARED));
                 }
             }
@@ -179,11 +180,15 @@ impl Client {
         struct Refresh<'a> {
             refresh_token: &'a str,
         }
+        let mut clear_failed = false;
         let next = exchange(
             &previous,
             || {
                 if let Some(vault) = self.persistence.vault() {
-                    vault.clear().map_err(|_| anyhow!(NOT_CLEARED))?;
+                    vault.clear().map_err(|_| {
+                        clear_failed = true;
+                        anyhow!(NOT_CLEARED)
+                    })?;
                 }
                 Ok(())
             },
@@ -196,7 +201,11 @@ impl Client {
                 )
                 .map_err(|_| anyhow!("Could not renew this session. Sign in again."))
             },
-        )?;
+        );
+        if clear_failed {
+            self.storage_warning = Some(NOT_CLEARED);
+        }
+        let next = next?;
         if matches!(self.persistence, Persistence::ForgetPending(_)) {
             self.persistence = Persistence::Temporary;
         }

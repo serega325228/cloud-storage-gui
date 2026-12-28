@@ -158,6 +158,16 @@ impl Selection {
             .map(|row| row.id.into())
             .collect()
     }
+
+    fn delete_items(&self, rows: &ModelRc<Entry>) -> Option<(ModelRc<Entry>, bool)> {
+        let mut folders = false;
+        let items = crate::presentation::model(
+            rows.iter()
+                .filter(|row| row.owned && self.ids.contains(&row.id))
+                .inspect(|row| folders |= row.folder),
+        );
+        (items.row_count() > 0 && items.row_count() == self.ids.len()).then_some((items, folders))
+    }
 }
 
 #[cfg(windows)]
@@ -304,20 +314,16 @@ pub(super) fn bind(window: &App, send: impl Fn(Request) + 'static) {
             || ui.get_dragging()
             || ui.get_page() != Page::Files
             || !ui.get_can_delete()
+            || ui.get_deletion_needs_refresh()
             || !matches!(ui.get_panel(), Panel::None | Panel::Info)
         {
             return;
         }
         // Freeze the exact rows shown in the confirmation. A copy finishing
         // in the background can refresh the listing while the sheet is open.
-        let selection = state.borrow();
-        let items = crate::presentation::model(
-            ui.get_visible_entries()
-                .iter()
-                .filter(|row| selection.ids.contains(&row.id)),
-        );
-        if items.row_count() == selection.ids.len() && items.row_count() > 0 {
+        if let Some((items, folders)) = state.borrow().delete_items(&ui.get_visible_entries()) {
             ui.set_delete_items(items);
+            ui.set_delete_folders(folders);
             ui.invoke_show(Panel::RemoveSelection);
         }
     });
@@ -328,18 +334,25 @@ pub(super) fn bind(window: &App, send: impl Fn(Request) + 'static) {
     ui.on_batch(move |operation| {
         let app = weak.unwrap();
         let ui = app.global::<Ui>();
-        let ids = if operation == Batch::Remove {
-            if ui.get_panel() != Panel::RemoveSelection || ui.get_page() != Page::Files {
-                return;
+        if operation == Batch::Remove {
+            if ui.get_panel() == Panel::RemoveSelection
+                && ui.get_page() == Page::Files
+                && !ui.get_deletion_needs_refresh()
+            {
+                let roots = ui
+                    .get_delete_items()
+                    .iter()
+                    .map(|item| crate::drive::DeleteRoot {
+                        id: item.id.into(),
+                        folder: item.folder,
+                    })
+                    .collect();
+                submit(Request::RemoveSelection(roots));
             }
-            ui.get_delete_items()
-                .iter()
-                .map(|item| item.id.into())
-                .collect()
         } else {
-            state.borrow().snapshot(&ui.get_visible_entries())
-        };
-        submit(Request::Batch(operation, ids, None));
+            let ids = state.borrow().snapshot(&ui.get_visible_entries());
+            submit(Request::Batch(operation, ids, None));
+        }
     });
     ui.on_drag_data(payload);
     let weak = window.as_weak();
@@ -493,6 +506,31 @@ mod tests {
             assert_eq!(s.reconcile(&list), (false, false, id == "partial"));
             assert_eq!(s.snapshot(&list), ["a", id]);
         }
+    }
+
+    #[test]
+    fn deletion_confirmation_keeps_the_fourth_folder_after_selection_refresh() {
+        let list = model(["a", "b", "c", "folder"].into_iter().map(|id| Entry {
+            id: id.into(),
+            owned: true,
+            folder: id == "folder",
+            ..Default::default()
+        }));
+        let mut selected = Selection::default();
+        for row in list.iter() {
+            selected.click(&list, row.id, true, false);
+        }
+        let (confirmed, folders) = selected.delete_items(&list).unwrap();
+        assert!(folders);
+        let refreshed = rows(&["a", "b", "c", "new"]);
+        assert!(selected.delete_items(&refreshed).is_none());
+        selected.reconcile(&refreshed);
+        assert_eq!(selected.snapshot(&refreshed), ["a", "b", "c"]);
+        assert_eq!(
+            confirmed.iter().map(|row| row.id).collect::<Vec<_>>(),
+            ["a", "b", "c", "folder"].map(SharedString::from),
+        );
+        assert!(confirmed.row_data(3).unwrap().folder);
     }
 
     #[test]

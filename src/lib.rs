@@ -48,6 +48,7 @@ enum Request {
     DropFiles(Vec<std::path::PathBuf>, Option<String>),
     PreviewFile(String, i32),
     Batch(Batch, Vec<String>, Option<String>),
+    RemoveSelection(Vec<drive::DeleteRoot>),
     CopyHere(bool),
     CreateLink(i32, String, LinkCreation),
     Submit(String, api::SourceLimit),
@@ -81,6 +82,7 @@ impl Display {
             ui.set_exporting(false);
             ui.set_initial(Default::default());
             ui.set_panel(Panel::None);
+            ui.set_deletion_needs_refresh(false);
             ui.set_page(Page::Files);
             ui.set_tab(0);
             ui.set_filter(Default::default());
@@ -131,6 +133,13 @@ impl Display {
     }
 }
 
+fn session_ended_notice(warning: Option<&str>) -> slint::SharedString {
+    match warning {
+        Some(warning) => format!("Your session ended. Sign in again. {warning}").into(),
+        None => "Your session ended. Sign in again.".into(),
+    }
+}
+
 fn initialize(
     drive: &mut Option<drive::Drive>,
     mut api: api::Client,
@@ -175,21 +184,27 @@ fn worker(rx: mpsc::Receiver<Request>, display: Display) {
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     let active = drive.as_mut().unwrap();
                     active.poll_copies(&display);
-                    let remembered = active.api.remembered();
                     let warning = active.api.storage_warning();
-                    display.update(move |ui| {
-                        ui.set_remembered(remembered);
-                        if let Some(message) = warning {
-                            ui.set_notice(message.into());
-                            ui.set_error(true);
-                        }
-                    });
                     if !active.api.signed_in() {
                         drive = None;
+                        #[cfg(windows)]
+                        {
+                            drag = explorer::Drag::default();
+                        }
                         display.clear();
-                        display.update(|ui| {
+                        display.update(move |ui| {
+                            ui.set_busy(false);
                             ui.set_error(true);
-                            ui.set_notice("Your session ended. Sign in again.".into());
+                            ui.set_notice(session_ended_notice(warning));
+                        });
+                    } else {
+                        let remembered = active.api.remembered();
+                        display.update(move |ui| {
+                            ui.set_remembered(remembered);
+                            if let Some(message) = warning {
+                                ui.set_notice(message.into());
+                                ui.set_error(true);
+                            }
                         });
                     }
                     continue;
@@ -246,10 +261,22 @@ fn worker(rx: mpsc::Receiver<Request>, display: Display) {
                         return Ok(());
                     };
                     match request {
-                        Request::Perform(Action::Logout, _) => {
-                            let result = active.api.logout();
+                        Request::Perform(action @ (Action::Logout | Action::LogoutAll), _) => {
+                            let all_devices = action == Action::LogoutAll;
+                            let result = active.api.logout(if all_devices {
+                                api::LogoutScope::AllDevices
+                            } else {
+                                api::LogoutScope::CurrentDevice
+                            });
                             drive = None;
+                            #[cfg(windows)]
+                            {
+                                drag = explorer::Drag::default();
+                            }
                             display.clear();
+                            if all_devices && result.is_ok() {
+                                display.message("Signed out on all devices");
+                            }
                             result
                         }
                         Request::Perform(action, value) => active.perform(action, value, &display),
@@ -284,6 +311,7 @@ fn worker(rx: mpsc::Receiver<Request>, display: Display) {
                         Request::Batch(operation, ids, target) => {
                             active.batch(&display, operation, ids, target)
                         }
+                        Request::RemoveSelection(roots) => active.remove_selection(&display, roots),
                         Request::CopyHere(copy_index) => {
                             active.confirm_destination(&display, Some(copy_index))
                         }
@@ -300,12 +328,16 @@ fn worker(rx: mpsc::Receiver<Request>, display: Display) {
             }
         })();
         let expired = drive.as_ref().is_some_and(|d| !d.api.signed_in());
+        let warning = drive.as_mut().and_then(|d| d.api.storage_warning());
         if expired {
             drive = None;
+            #[cfg(windows)]
+            {
+                drag = explorer::Drag::default();
+            }
             display.clear();
         }
         let remembered = drive.as_ref().is_some_and(|d| d.api.remembered());
-        let warning = drive.as_mut().and_then(|d| d.api.storage_warning());
         #[cfg(windows)]
         let exporting = drag.running();
         #[cfg(not(windows))]
@@ -323,7 +355,7 @@ fn worker(rx: mpsc::Receiver<Request>, display: Display) {
             });
             if expired {
                 ui.set_error(true);
-                ui.set_notice("Your session ended. Sign in again.".into());
+                ui.set_notice(session_ended_notice(warning));
             } else if let Err(err) = result {
                 ui.set_error(true);
                 ui.set_notice(format!("{err:#}").into());
@@ -438,7 +470,23 @@ pub fn run() -> Result<(), slint::PlatformError> {
         })
     });
     let perform = send.clone();
-    ui.on_perform(move |action, value| perform(Request::Perform(action, value.into())));
+    let weak = window.as_weak();
+    ui.on_perform(move |action, value| {
+        let app = weak.unwrap();
+        let ui = app.global::<Ui>();
+        match action {
+            Action::LogoutAll if ui.get_panel() != Panel::LogoutAll => return,
+            Action::Remove
+                if ui.get_panel() != Panel::Remove
+                    || ui.get_deletion_needs_refresh()
+                    || ui.get_selected().id != value =>
+            {
+                return;
+            }
+            _ => {}
+        }
+        perform(Request::Perform(action, value.into()));
+    });
     let weak = window.as_weak();
     ui.on_submit(
         move |question, value| match api::SourceLimit::try_from(value) {

@@ -59,7 +59,7 @@ component SelectionBar inherits VerticalLayout {
         if Ui.page == Page.files : IconButton {
             accessible-label: "Delete selected"; tooltip: "Delete selected";
             icon: @image-url("icons/trash-2.svg"); has-error: true;
-            enabled: Ui.can-delete && !Ui.busy;
+            enabled: Ui.can-delete && !Ui.deletion-needs-refresh && !Ui.busy;
             clicked => { Ui.request-delete(); }
         }
     }

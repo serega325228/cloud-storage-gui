@@ -72,6 +72,10 @@ impl Drive {
         drop_target: Option<String>,
     ) -> Result<()> {
         ensure!(
+            operation != Batch::Remove,
+            "Confirm which items to delete first."
+        );
+        ensure!(
             matches!(self.page, Page::Shared | Page::Files) && !ids.is_empty(),
             "Select items first."
         );
@@ -86,34 +90,6 @@ impl Drive {
         );
         if operation == Batch::Search {
             return self.search_selected(display, visible);
-        }
-        if operation == Batch::Remove {
-            ensure!(
-                self.page == Page::Files
-                    && visible.iter().all(|node| node.owner_id == self.user
-                        && node.parent_id.as_deref() == self.path.id()),
-                "Only items you own in this folder can be deleted."
-            );
-            let mut stop = false;
-            let result = run_batch(ids, |id| {
-                if stop || !self.api.signed_in() {
-                    return None;
-                }
-                Some(match self.api.delete(id) {
-                    Ok(()) => Status::Succeeded,
-                    Err(error) if Client::status(&error).is_some_and(|s| s.is_client_error()) => {
-                        Status::Failed
-                    }
-                    Err(_) => {
-                        // Do not retry an ambiguous destructive request.
-                        stop = true;
-                        Status::Uncertain
-                    }
-                })
-            });
-            self.selected = None;
-            display.update(|ui| ui.set_selected(Default::default()));
-            return self.finish_batch(display, result, operation);
         }
         let path = match drop_target.as_deref() {
             None | Some("") => Trail::default(),
@@ -275,10 +251,10 @@ impl Drive {
             };
             Some(status)
         });
-        self.finish_batch(display, result, Batch::Move)
+        self.finish_move(display, result)
     }
 
-    fn finish_batch(&mut self, display: &Display, result: Outcome, operation: Batch) -> Result<()> {
+    fn finish_move(&mut self, display: &Display, result: Outcome) -> Result<()> {
         display.update(|ui| {
             ui.set_moving(false);
             ui.set_panel(Panel::None);
@@ -288,29 +264,12 @@ impl Drive {
         }
         let refresh = self.refresh(display);
         let error = !result.failed.is_empty() || !result.remaining.is_empty() || refresh.is_err();
-        let mut message = if operation == Batch::Remove && !error {
-            format!(
-                "Deleted {} {}.",
-                result.succeeded,
-                if result.succeeded == 1 {
-                    "item"
-                } else {
-                    "items"
-                }
-            )
-        } else {
-            let verb = if operation == Batch::Remove {
-                "deleted"
-            } else {
-                "moved"
-            };
-            format!(
-                "{} {verb}, {} failed, {} unattempted.",
-                result.succeeded,
-                result.failed.len() - result.uncertain,
-                result.remaining.len()
-            )
-        };
+        let mut message = format!(
+            "{} moved, {} failed, {} unattempted.",
+            result.succeeded,
+            result.failed.len() - result.uncertain,
+            result.remaining.len()
+        );
         if result.uncertain > 0 {
             message.push_str(&format!(
                 " {} unconfirmed. Refresh before retrying.",

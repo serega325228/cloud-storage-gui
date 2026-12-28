@@ -1,5 +1,5 @@
 import { ScrollView, TextField, IconButton, FilledButton, OutlineButton, TextButton, CheckBox, CheckState, LinearProgressIndicator, CircularProgressIndicator, MaterialPalette } from "@material";
-import { Ui, Action, Batch, Panel } from "state.slint";
+import { Ui, Action, Batch, Entry, Page, Panel } from "state.slint";
 import { TextPreview } from "text.slint";
 import { ScopePicker } from "scope.slint";
 import { CopyJobs, CopyIndexPicker, IndexChoice } from "copies.slint";
@@ -69,10 +69,10 @@ component FileActions inherits VerticalLayout {
             enabled: !root.group || Ui.can-move;
             clicked => { if root.group { Ui.batch(Batch.move); } else { Ui.act(Action.move); } }
         }
-        Rule { }
-        Command {
+        if Ui.page == Page.files && Ui.selected.parent-id == Ui.folder-id : Rule { }
+        if Ui.page == Page.files && Ui.selected.parent-id == Ui.folder-id : Command {
             label: root.group ? "Delete selected" : "Delete"; icon: @image-url("icons/trash-2.svg"); danger: true;
-            enabled: !root.group || Ui.can-delete;
+            enabled: !Ui.deletion-needs-refresh && (!root.group || Ui.can-delete);
             clicked => { if root.group { Ui.request-delete(); } else { Ui.show(Panel.remove); } }
         }
     }
@@ -220,12 +220,17 @@ component TransferPanel inherits VerticalLayout {
 component Confirmation inherits VerticalLayout {
     spacing: 16px;
     private property <bool> revoke: Ui.panel == Panel.revoke;
+    private property <bool> all-devices: Ui.panel == Panel.logout-all;
     private property <bool> batch: Ui.panel == Panel.remove-selection;
     private property <int> count: Ui.delete-items.length;
+    private property <Entry> item: root.batch && root.count > 0 ? Ui.delete-items[0] : Ui.selected;
     Description {
-        text: root.revoke ? "This will immediately sign out the session " + Ui.revoke-id + "." :
-            root.batch && root.count > 1 ? "Permanently delete " + root.count + " selected items? This cannot be undone." :
-            "Permanently delete “" + (root.batch && root.count > 0 ? Ui.delete-items[0].name : Ui.selected.name) + "”? This cannot be undone.";
+        text: root.all-devices ? "Sign out of this account on every device, including this one?" :
+            root.revoke ? "This will immediately sign out the session " + Ui.revoke-id + "." :
+            root.batch && root.count > 1 ? "Permanently delete " + root.count + " selected items?" +
+                (Ui.delete-folders ? " All contents of selected folders will be deleted." : "") + " This cannot be undone." :
+            "Permanently delete “" + root.item.name + "”" + (root.item.folder ? " and everything inside it" : "") +
+                "? This cannot be undone.";
     }
     if root.batch && root.count > 1 : VerticalLayout {
         spacing: 6px;
@@ -236,16 +241,19 @@ component Confirmation inherits VerticalLayout {
         }
         if root.count > 3 : Small { text: "And " + (root.count - 3) + " more"; }
     }
-    HorizontalLayout {
+    FlexboxLayout {
+        flex-wrap: no-wrap;
+        flex-direction: root.all-devices && root.width < 310px ? column : row;
         spacing: 8px; alignment: end;
         TextButton { text: "Cancel"; enabled: !Ui.busy; clicked => { Ui.dismiss(); } }
         FilledButton {
-            text: root.revoke ? "Revoke" : "Delete";
+            text: root.all-devices ? "Sign out on all devices" : root.revoke ? "Revoke" : "Delete";
             enabled: !Ui.busy && (!root.batch || root.count > 0);
             clicked => {
-                if root.revoke { Ui.perform(Action.revoke, Ui.revoke-id); }
+                if root.all-devices { Ui.act(Action.logout-all); }
+                else if root.revoke { Ui.perform(Action.revoke, Ui.revoke-id); }
                 else if root.batch { Ui.batch(Batch.remove); }
-                else { Ui.act(Action.remove); }
+                else { Ui.perform(Action.remove, root.item.id); }
             }
         }
     }
@@ -275,7 +283,8 @@ export component Panels inherits Rectangle {
         Ui.panel == Panel.preview ? "Preview" : Ui.panel == Panel.scope ? "Choose locations" :
         Ui.panel == Panel.copies ? "Copies" : Ui.panel == Panel.move ? (Ui.copying ? "Make a copy" : "Move to") :
         Ui.panel == Panel.share || Ui.panel == Panel.links ? "Share" :
-        Ui.panel == Panel.remove || Ui.panel == Panel.remove-selection ? "Delete permanently" : Ui.panel == Panel.revoke ? "Revoke session" :
+        Ui.panel == Panel.remove || Ui.panel == Panel.remove-selection ? "Delete permanently" :
+        Ui.panel == Panel.logout-all ? "Sign out on all devices" : Ui.panel == Panel.revoke ? "Revoke session" :
         Ui.panel == Panel.save ? "Download" : Ui.panel == Panel.transfer ? (Ui.busy ? "Transfer" : "Transfer paused") :
         Ui.panel == Panel.pick && Ui.resuming ? "Resume upload" : "Upload";
     private property <Panel> active: Ui.panel;
@@ -319,7 +328,6 @@ export component Panels inherits Rectangle {
             HorizontalLayout {
                 height: 44px; spacing: 8px;
                 Label { text: root.title; font-size: 21px; font-weight: 700; horizontal-stretch: 1; }
-                if Ui.busy && Ui.panel != Panel.transfer : CircularProgressIndicator { height: 40px; indeterminate: true; }
                 if !Ui.busy : IconButton { accessible-label: "Close"; icon: @image-url("icons/x.svg"); clicked => { Ui.dismiss(); } }
             }
             view := ScrollView {
@@ -347,8 +355,21 @@ export component Panels inherits Rectangle {
                         TextButton { text: "Cancel"; clicked => { Ui.pause(); } }
                     }
                     if Ui.panel == Panel.transfer && !Ui.scanning : TransferPanel { }
-                    if Ui.panel == Panel.remove || Ui.panel == Panel.remove-selection || Ui.panel == Panel.revoke : Confirmation { }
+                    if Ui.panel == Panel.remove || Ui.panel == Panel.remove-selection ||
+                        Ui.panel == Panel.revoke || Ui.panel == Panel.logout-all : Confirmation { }
                 }
+            }
+        }
+        if Ui.busy && Ui.panel != Panel.transfer : loading := Rectangle {
+            x: 0; y: 0; width: 100%; height: 100%;
+            background: #ffffff66;
+            border-radius: sheet.border-radius;
+            border-bottom-left-radius: sheet.border-bottom-left-radius;
+            border-bottom-right-radius: sheet.border-bottom-right-radius;
+            spinner := CircularProgressIndicator {
+                height: 40px; indeterminate: true;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
             }
         }
     }

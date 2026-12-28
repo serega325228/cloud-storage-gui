@@ -1,13 +1,13 @@
 export enum Page { files, shared, search, chat, account }
 export enum Panel {
     none, info, folder, rename, move, remove, share, pick, upload, save, transfer, revoke,
-    preview, scope, copies, links, exported, remove-selection
+    preview, scope, copies, links, exported, remove-selection, logout-all
 }
 export enum Action {
     files, shared, search, chat, account, refresh, up, open, details, folder, rename, remove,
     move, move-up, move-here, shares, grant, unshare, index, search-file, chat-file,
     clear-scope, new-chat, pick, pick-resume, upload, upload-indexed, save, resume,
-    discard, revoke, logout, health, preview, copy-text, share-url,
+    discard, revoke, logout, logout-all, health, preview, copy-text, share-url,
     choose-scope, scope-files, scope-shared, scope-open, scope-up, scope-home,
     scope-toggle, scope-remove, scope-apply, scope-cancel,
     copy, refresh-copies, cancel-copy, retry-copy, show-copy, links, revoke-link, load-more, reset-search
@@ -62,8 +62,10 @@ export global Ui {
     in property <bool> can-move;
     in property <bool> can-copy;
     in property <bool> can-delete;
+    in property <bool> deletion-needs-refresh;
     in-out property <bool> filter-focused;
     in-out property <[Entry]> delete-items;
+    in-out property <bool> delete-folders;
     callback request-delete();
     in property <bool> copying;
     in property <int> source-count;
@@ -150,7 +152,10 @@ export global Ui {
     callback handle-drop(data-transfer, string, bool) -> bool;
     changed page => { if self.page != Page.files && self.page != Page.shared { self.mark-ids([]); } }
     changed panel => {
-        if self.panel != Panel.remove-selection { self.delete-items = []; }
+        if self.panel != Panel.remove-selection {
+            self.delete-items = [];
+            self.delete-folders = false;
+        }
         if self.panel != Panel.preview { self.clear-preview(); }
         if self.panel != Panel.links {
             self.link-url = "";

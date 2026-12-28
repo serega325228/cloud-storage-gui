@@ -7,12 +7,13 @@ mod transport;
 use std::time::Duration;
 
 use anyhow::{Result, ensure};
-use reqwest::{Method, header::CONTENT_TYPE};
+use reqwest::{Method, StatusCode, header::CONTENT_TYPE};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 pub(crate) use scope::SearchRecovery;
 pub use transport::Client;
+pub(crate) use transport::LogoutScope;
 
 #[derive(Clone, Deserialize)]
 pub struct Account {
@@ -127,9 +128,30 @@ impl Client {
         self.json(self.move_request(id, parent))
     }
 
-    pub fn delete(&mut self, id: &str) -> Result<()> {
-        self.send(self.request(Method::DELETE, &["nodes", id]))?;
+    fn delete_request(&self, id: &str, recursive: bool) -> reqwest::blocking::RequestBuilder {
+        let request = self.request(Method::DELETE, &["nodes", id]);
+        if recursive {
+            request.query(&[("recursive", true)])
+        } else {
+            request
+        }
+    }
+
+    fn delete_node(&mut self, id: &str, recursive: bool) -> Result<()> {
+        let response = self.send(self.delete_request(id, recursive))?;
+        ensure!(
+            response.status() == StatusCode::NO_CONTENT,
+            "The storage server did not confirm the deletion"
+        );
         Ok(())
+    }
+
+    pub fn delete(&mut self, id: &str) -> Result<()> {
+        self.delete_node(id, false)
+    }
+
+    pub(crate) fn delete_folder(&mut self, id: &str) -> Result<()> {
+        self.delete_node(id, true)
     }
 
     pub fn shares(&mut self, id: &str) -> Result<Vec<Recipient>> {
@@ -262,6 +284,18 @@ mod tests {
             let body: serde_json::Value =
                 serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
             assert_eq!(body, json!({"parent_id": parent}));
+        }
+    }
+
+    #[test]
+    fn node_delete_uses_recursive_query_only_for_confirmed_folders() {
+        let client = Client::new("https://example.org/storage").unwrap();
+        for (recursive, query) in [(false, None), (true, Some("recursive=true"))] {
+            let request = client.delete_request("root", recursive).build().unwrap();
+            assert_eq!(request.method(), Method::DELETE);
+            assert_eq!(request.url().path(), "/storage/nodes/root");
+            assert_eq!(request.url().query(), query);
+            assert!(request.body().is_none());
         }
     }
 

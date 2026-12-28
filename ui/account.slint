@@ -31,6 +31,14 @@ export component Account inherits ScrollView {
             padding-top: 12px; spacing: 8px;
             Label { text: "Active sessions"; font-weight: 650; font-size: 20px; }
             Description { text: "Revoke a session to sign that device out immediately."; }
+            HorizontalLayout {
+                alignment: start;
+                OutlineButton {
+                    text: "Sign out on all devices"; height: 44px;
+                    enabled: !Ui.busy;
+                    clicked => { Ui.show(Panel.logout-all); }
+                }
+            }
         }
         VerticalLayout {
             Rule { }

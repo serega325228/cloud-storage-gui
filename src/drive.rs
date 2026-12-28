@@ -1,4 +1,5 @@
 mod copies;
+mod deletion;
 mod destination;
 mod links;
 mod scope;
@@ -6,6 +7,7 @@ pub(crate) mod text;
 mod uploads;
 
 use anyhow::{Context, Result, ensure};
+pub(crate) use deletion::DeleteRoot;
 pub use scope::clear_answers;
 
 use crate::{
@@ -48,6 +50,7 @@ pub struct Drive {
     page: Page,
     path: Trail,
     selected: Option<Node>,
+    deletion_needs_refresh: bool,
     picker: destination::Picker,
     copies: copies::Copies,
     uploads: Option<uploads::Uploads>,
@@ -89,6 +92,7 @@ impl Drive {
             page: Page::Files,
             path: Trail::default(),
             selected: None,
+            deletion_needs_refresh: false,
             picker: Default::default(),
             copies: Default::default(),
             uploads: None,
@@ -105,7 +109,19 @@ impl Drive {
     }
 
     fn listing(&mut self, display: &Display, page: Page, path: Trail) -> Result<()> {
-        let mut nodes = self.api.list(path.id())?;
+        let nodes = self.api.list(path.id())?;
+        self.publish_listing(display, page, path, nodes);
+        Ok(())
+    }
+
+    fn publish_listing(
+        &mut self,
+        display: &Display,
+        page: Page,
+        path: Trail,
+        mut nodes: Vec<Node>,
+    ) {
+        self.deletion_needs_refresh = false;
         if path.0.is_empty() {
             nodes.retain(|n| (n.owner_id == self.user) == (page == Page::Files));
         }
@@ -115,7 +131,9 @@ impl Drive {
         // A background copy may finish while Details is open. Refresh from
         // the same full projection as the list, never a mutation receipt.
         if let Some(selected) = self.selected.as_mut().filter(|n| n.kind == "folder")
-            && let Some(current) = nodes.iter().find(|n| n.id == selected.id)
+            && let Some(current) = nodes
+                .iter()
+                .find(|n| n.id == selected.id && n.kind == selected.kind)
         {
             selected.clone_from(current);
         }
@@ -148,21 +166,25 @@ impl Drive {
             ui.set_folder_id(folder_id.into());
             ui.set_parent_name(parent.into());
             ui.set_nested(nested);
+            ui.set_deletion_needs_refresh(false);
             if reset {
                 ui.invoke_mark_ids(Default::default());
                 ui.set_filter(Default::default());
             }
             ui.set_indexing(indexing);
-            if ui.get_panel() == Panel::Info && ui.get_selected().folder {
-                let id = ui.get_selected().id;
-                if let Some(current) = nodes.iter().find(|n| n.id == id.as_str()) {
+            if ui.get_panel() == Panel::Info {
+                let selected = ui.get_selected();
+                if selected.folder
+                    && let Some(current) = nodes
+                        .iter()
+                        .find(|n| n.id == selected.id.as_str() && n.kind == "folder")
+                {
                     ui.set_selected(entry(current.clone(), &user));
                 }
             }
             ui.set_entries(model(nodes.into_iter().map(|n| entry(n, &user))));
             ui.invoke_find(ui.get_filter());
         });
-        Ok(())
     }
 
     fn refresh(&mut self, display: &Display) -> Result<()> {
@@ -377,17 +399,14 @@ impl Drive {
             }
             Action::Links => self.links(display),
             Action::RevokeLink => self.revoke_link(display, &value),
-            Action::Rename | Action::Remove | Action::Index => {
+            Action::Remove => self.remove_details(display, value),
+            Action::Rename | Action::Index => {
                 let node = self.selection()?;
                 let id = node.id.clone();
                 let message = match action {
                     Action::Rename => {
                         self.api.rename(&id, &value)?;
                         "Renamed."
-                    }
-                    Action::Remove => {
-                        self.api.delete(&id)?;
-                        "Deleted."
                     }
                     _ => {
                         self.api.index(&id)?;
@@ -449,7 +468,7 @@ impl Drive {
                 self.api.revoke_session(&value)?;
                 self.changed(display, "Session revoked.")
             }
-            Action::Logout | Action::Health => unreachable!(),
+            Action::Logout | Action::LogoutAll | Action::Health => unreachable!(),
         }
     }
 }
